@@ -82,7 +82,7 @@ async function hmac(keyBytes: Uint8Array, data: string): Promise<Uint8Array> {
 
 /* ------------------------------- 会话 ------------------------------- */
 
-async function signSession(env: ServerEnv, now = Date.now()): Promise<{ token: string; expiresAt: number }> {
+export async function signSession(env: ServerEnv, now = Date.now()): Promise<{ token: string; expiresAt: number }> {
   const expiresAt = now + SESSION_TTL_SECONDS * 1000
   const payload = toBase64Url(encoder.encode(JSON.stringify({ iat: now, exp: expiresAt })))
   const signature = toBase64Url(await hmac(await sessionKey(env), payload))
@@ -114,9 +114,9 @@ function readCookie(request: Request, name: string): string | null {
 }
 
 /** 本机 http://localhost 下不加 Secure，否则 dev 里 cookie 会被丢掉。 */
-function sessionCookie(request: Request, value: string, maxAge: number): string {
+export function sessionCookie(request: Request, value: string, maxAge: number, path = SESSION_COOKIE_PATH): string {
   const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : ''
-  return `${SESSION_COOKIE}=${value}; Path=${SESSION_COOKIE_PATH}; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure}`
+  return `${SESSION_COOKIE}=${value}; Path=${path}; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure}`
 }
 
 /** 供内容接口复用：只有带有效会话 cookie 才算登录。 */
@@ -311,6 +311,13 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     return session(request, env)
   }
 
+  // Nexio Next 管理端专用会话（Path=/admin），用于后台页面读写反馈
+  if (route === 'nexio/session') {
+    if (method !== 'GET') return jsonResponse({ error: 'method_not_allowed' }, 405)
+    if (!(await hasAdminSession(request, env))) return jsonResponse({ authenticated: false }, 200)
+    return jsonResponse({ authenticated: true, ok: true }, 200)
+  }
+
   // 需要登录的路由：内容读写 + 快照刷新/导入（必须有效会话，否则任何人都能改站点内容）
   const needsAuth =
     route === 'content' || route === 'github/snapshot' || route === 'github/import'
@@ -336,6 +343,18 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     if (route === 'github/snapshot') return handleSnapshotRefresh(env)
     if (route === 'github/import') return handleSnapshotImport(request, env)
     return handleAdminContent(request, env)
+  }
+
+  // Nexio Next 反馈管理（复用后台会话；Path=/admin）
+  if (route.startsWith('nexio/feedback')) {
+    const { handleNexioAdmin } = await import('../nexionext/nexio-api.ts')
+    if (!(await hasAdminSession(request, env))) return jsonResponse({ error: 'unauthorized' }, 401)
+    const allowed = route === 'nexio/feedback' ? ['GET', 'POST', 'DELETE'] : ['POST']
+    if (!allowed.includes(method)) return jsonResponse({ error: 'method_not_allowed' }, 405)
+    const origin = request.headers.get('origin')
+    if (method !== 'GET' && origin && origin !== new URL(request.url).origin) return jsonResponse({ error: 'forbidden' }, 403)
+    if (!env.ADMIN_KV) return jsonResponse({ error: 'server_not_configured', message: '缺少 ADMIN_KV' }, 503)
+    return handleNexioAdmin(request, env, route.slice('nexio/'.length))
   }
 
   if (method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405)

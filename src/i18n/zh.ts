@@ -156,4 +156,21 @@ export const zh = {
   'admin.viewSite': '查看站点',
   'admin.publicHint':
     '保存后公开页面约 30 秒内生效（页面启动时拉一次覆盖）；刷新首页即可看到。',
+  'admin.sectionNexio': 'Nexio Next 反馈',
+  'admin.nexioHint': '管理 /Nexio-Next/ 的反馈：改状态、写时间线备注和版本；勾选「公开」后会出现在开发进度里。',
+  'admin.nexioEmpty': '暂无反馈',
+  'admin.nexioToRoadmap': '公开到开发进度',
+  'admin.nexioSummary': '摘要（公开）',
+  'admin.nexioVersion': '版本',
+  'admin.nexioNote': '状态备注',
+  'admin.nexioUpdate': '更新状态',
+  'admin.nexioDelete': '删除',
+  'admin.nexioDeleteConfirm': '确定删除这条反馈？',
+  'admin.nexioStatus.open': '已收到',
+  'admin.nexioStatus.reviewing': '评估中',
+  'admin.nexioStatus.in_progress': '处理中',
+  'admin.nexioStatus.fixed': '已修复',
+  'admin.nexioStatus.released': '已发布',
+  'admin.nexioStatus.closed': '已关闭',
+
 } as const

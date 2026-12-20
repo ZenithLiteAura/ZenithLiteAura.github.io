@@ -1,10 +1,11 @@
-import { handleAdminApi } from '../src/admin/admin-api'
+﻿import { handleAdminApi } from '../src/admin/admin-api'
 import { isAdminApiPath } from '../src/admin/admin-shared'
 import { handlePublicContent } from '../src/content/content-api'
 import { isPublicContentPath } from '../src/content/content-shared'
 import { handleCapApi } from '../src/verify/cap-api'
 import { BEACON_PATH, handleBeacon } from '../src/verify/beacon-api'
 import { isCapApiPath } from '../src/verify/cap-shared'
+import { handleNexioApi, isNexioPath } from '../src/nexionext/nexio-api.ts'
 import type { ServerEnv } from '../src/server-shared'
 
 interface Env extends ServerEnv {

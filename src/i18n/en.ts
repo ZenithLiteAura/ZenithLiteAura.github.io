@@ -160,4 +160,21 @@ export const en: Dict = {
   'admin.viewSite': 'View site',
   'admin.publicHint':
     'After saving, the public pages pick it up within about 30 seconds (they fetch overrides on load). Refresh the homepage to see it.',
+  'admin.sectionNexio': 'Nexio Next feedback',
+  'admin.nexioHint': 'Manage feedback for /Nexio-Next/: change status, add timeline notes and versions. Tick public to show it in the roadmap.',
+  'admin.nexioEmpty': 'No feedback yet',
+  'admin.nexioToRoadmap': 'Show in roadmap',
+  'admin.nexioSummary': 'Summary (public)',
+  'admin.nexioVersion': 'Version',
+  'admin.nexioNote': 'Status note',
+  'admin.nexioUpdate': 'Update status',
+  'admin.nexioDelete': 'Delete',
+  'admin.nexioDeleteConfirm': 'Delete this feedback?',
+  'admin.nexioStatus.open': 'Received',
+  'admin.nexioStatus.reviewing': 'Reviewing',
+  'admin.nexioStatus.in_progress': 'In progress',
+  'admin.nexioStatus.fixed': 'Fixed',
+  'admin.nexioStatus.released': 'Released',
+  'admin.nexioStatus.closed': 'Closed',
+
 }

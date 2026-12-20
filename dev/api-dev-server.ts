@@ -7,6 +7,7 @@ import { handlePublicContent } from '../src/content/content-api.ts'
 import { isPublicContentPath } from '../src/content/content-shared.ts'
 import { handleCapApi } from '../src/verify/cap-api.ts'
 import { isCapApiPath } from '../src/verify/cap-shared.ts'
+import { handleNexioApi, isNexioPath } from '../src/nexionext/nexio-api.ts'
 import type { KvStore, ServerEnv } from '../src/server-shared.ts'
 
 /**
@@ -42,6 +43,26 @@ class MemoryKv implements KvStore {
 
   async delete(key: string): Promise<void> {
     this.entries.delete(key)
+  }
+
+  async list(options?: { prefix?: string; limit?: number }): Promise<{
+    keys: { name: string }[]
+    list_complete: boolean
+  }> {
+    const now = Date.now()
+    const prefix = options?.prefix ?? ''
+    const limit = options?.limit ?? 1000
+    const keys: { name: string }[] = []
+    for (const [name, entry] of this.entries) {
+      if (entry.expiresAt <= now) {
+        this.entries.delete(name)
+        continue
+      }
+      if (prefix && !name.startsWith(prefix)) continue
+      keys.push({ name })
+      if (keys.length >= limit) break
+    }
+    return { keys, list_complete: keys.length < limit }
   }
 }
 
@@ -96,7 +117,7 @@ export function apiDevServer(): Plugin {
     configureServer(server) {
       const { env, notes } = resolveEnv()
       server.config.logger.info(
-        `  \u001b[36mapi\u001b[0m dev backend: /verify/cap/ + /admin/api/` +
+        `  \u001b[36mapi\u001b[0m dev backend: /verify/cap/ + /admin/api/ + /Nexio-Next/api/` +
           (notes.length ? `  (${notes.join('、')})` : '  (来自 .dev.vars)'),
       )
 
@@ -105,7 +126,8 @@ export function apiDevServer(): Plugin {
         const isCap = isCapApiPath(pathname)
         const isAdmin = isAdminApiPath(pathname)
         const isContent = isPublicContentPath(pathname)
-        if (!isCap && !isAdmin && !isContent) {
+        const isNexio = isNexioPath(pathname)
+        if (!isCap && !isAdmin && !isContent && !isNexio) {
           next()
           return
         }
@@ -131,9 +153,11 @@ export function apiDevServer(): Plugin {
 
             const response = isAdmin
               ? await handleAdminApi(request, env)
-              : isContent
-                ? await handlePublicContent(env)
-                : await handleCapApi(request, env)
+              : isNexio
+                ? await handleNexioApi(request, env)
+                : isContent
+                  ? await handlePublicContent(env)
+                  : await handleCapApi(request, env)
 
             res.statusCode = response.status
             response.headers.forEach((value, key) => res.setHeader(key, value))

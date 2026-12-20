@@ -1,0 +1,244 @@
+/* Nexio Next 公开页：沿用站点的三主题令牌体系（纸 / 暮 / 磷光）。 */
+.nx-page-doc {
+  --nx-bg: var(--bg, #f5f1e9);
+  --nx-card: var(--card, #fcfaf4);
+  --nx-text: var(--text, #221e18);
+  --nx-muted: var(--text-2, #6e6759);
+  --nx-faint: var(--text-3, #948b7c);
+  --nx-line: var(--line, #e0d8c8);
+  --nx-accent: var(--primary, #c14a11);
+  --nx-on-accent: var(--on-primary, #fcfaf4);
+}
+
+.nx-page-doc body {
+  background: var(--nx-bg);
+  color: var(--nx-text);
+}
+
+.nx-page {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: clamp(2.2rem, 6vh, 4rem) clamp(20px, 5vw, 48px) 5rem;
+}
+
+.nx-overline,
+.nx-idx {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--nx-accent);
+  font-size: .76rem;
+  letter-spacing: .14em;
+}
+.nx-title {
+  margin-top: 1rem;
+  font-family: var(--font-sans, Georgia, serif);
+  font-size: clamp(2rem, 5vw, 3.1rem);
+  font-weight: 500;
+  letter-spacing: -.02em;
+}
+.nx-lede {
+  margin-top: 1rem;
+  max-width: 62ch;
+  color: var(--nx-muted);
+  line-height: 1.8;
+}
+.nx-section {
+  margin-top: clamp(2.4rem, 6vw, 4rem);
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--nx-line);
+}
+.nx-head {
+  display: flex;
+  align-items: baseline;
+  gap: .8rem;
+}
+.nx-head h2 {
+  font-family: var(--font-sans, Georgia, serif);
+  font-size: 1.35rem;
+  font-weight: 500;
+}
+.nx-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--nx-line);
+}
+.nx-note {
+  margin-top: .8rem;
+  color: var(--nx-muted);
+  font-size: .95rem;
+  line-height: 1.8;
+}
+.nx-form {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .7rem;
+}
+.nx-form-row {
+  display: flex;
+  gap: .7rem;
+  align-items: stretch;
+}
+.nx-form-row > * {
+  min-width: 0;
+  flex: 1;
+}
+.nx-form-row > .nx-btn {
+  flex: 0 0 auto;
+}
+.nx-input,
+.nx-textarea {
+  width: 100%;
+  padding: .78rem .9rem;
+  color: var(--nx-text);
+  background: var(--nx-card);
+  border: 1px solid var(--nx-line);
+  border-radius: 4px;
+  font-size: .92rem;
+  line-height: 1.5;
+}
+.nx-input:focus,
+.nx-textarea:focus {
+  outline: none;
+  border-color: var(--nx-accent);
+}
+.nx-textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+.nx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 1rem;
+  color: var(--nx-text);
+  background: transparent;
+  border: 1px solid var(--nx-line);
+  border-radius: 999px;
+  font: inherit;
+  cursor: pointer;
+}
+.nx-btn:hover {
+  border-color: var(--nx-accent);
+  color: var(--nx-accent);
+}
+.nx-btn--primary {
+  color: var(--nx-on-accent);
+  background: var(--nx-accent);
+  border-color: var(--nx-accent);
+}
+.nx-btn--primary:hover {
+  color: var(--nx-on-accent);
+  filter: brightness(1.08);
+}
+.nx-status {
+  min-height: 1.4em;
+  margin-top: .6rem;
+  color: var(--nx-muted);
+  font-size: .78rem;
+}
+.nx-status[data-kind='error'] {
+  color: var(--danger, #b3261e);
+}
+.nx-result {
+  margin-top: 1.2rem;
+  padding: 1rem;
+  border: 1px solid var(--nx-line);
+  border-radius: 4px;
+  background: var(--nx-card);
+}
+.nx-result__name {
+  font-weight: 600;
+}
+.nx-result__meta {
+  margin-top: .3rem;
+  color: var(--nx-faint);
+  font-size: .76rem;
+}
+.nx-course-list {
+  margin: 1rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+}
+.nx-course {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: .6rem;
+  border-bottom: 1px solid var(--nx-line);
+}
+.nx-course__meta {
+  color: var(--nx-muted);
+  font-size: .72rem;
+  text-align: right;
+}
+.nx-roadmap {
+  margin-top: 1.2rem;
+}
+.nx-roadmap__list {
+  display: flex;
+  flex-direction: column;
+  gap: .8rem;
+}
+.nx-roadmap__item {
+  padding: .9rem 1rem;
+  border: 1px solid var(--nx-line);
+  border-radius: 4px;
+  background: var(--nx-card);
+}
+.nx-roadmap__top {
+  display: flex;
+  justify-content: space-between;
+  gap: .8rem;
+  align-items: baseline;
+}
+.nx-roadmap__title {
+  font-weight: 600;
+}
+.nx-tag {
+  flex: none;
+  color: var(--nx-accent);
+  font-size: .7rem;
+}
+.nx-roadmap__summary,
+.nx-empty {
+  margin-top: .5rem;
+  color: var(--nx-muted);
+  font-size: .9rem;
+  line-height: 1.7;
+}
+.nx-roadmap__meta {
+  margin-top: .5rem;
+  color: var(--nx-faint);
+  font-size: .68rem;
+}
+.nx-footer {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--nx-line);
+}
+.nx-footer a {
+  color: var(--nx-muted);
+  text-decoration: none;
+  font-size: .78rem;
+}
+.nx-footer a:hover {
+  color: var(--nx-accent);
+}
+
+@media (max-width: 600px) {
+  .nx-form-row {
+    flex-direction: column;
+  }
+  .nx-form-row > .nx-btn {
+    width: 100%;
+  }
+  .nx-course {
+    flex-direction: column;
+    gap: .25rem;
+  }
+  .nx-course__meta {
+    text-align: left;
+  }
+}

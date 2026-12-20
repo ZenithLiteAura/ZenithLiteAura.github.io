@@ -5,6 +5,7 @@ import { dict } from '../i18n'
 import { loadContentOverrides } from '../content/overrides'
 import { state } from '../store'
 import type { ContentSection, StoredSection } from '../content/content-shared'
+import { renderNexioSection } from './nexio-panel'
 
 /**
  * 管理面板：只保留「链接页」这一件事。
@@ -262,7 +263,7 @@ export function renderPanel(): HTMLElement {
   flashElement = flash
 
   const fill = (): void => {
-    container.replaceChildren(flash, linksSection(d, notify))
+    container.replaceChildren(flash, linksSection(d, notify), renderNexioSection(d, notify))
   }
 
   fill()

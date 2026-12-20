@@ -1,0 +1,707 @@
+import type { KvStore, ServerEnv } from '../server-shared.ts'
+
+/**
+ * Nexio Next 自建后端（/Nexio-Next/api/*）。
+ *
+ * 直接复用站点的 ADMIN_KV；键空间全部以 `nexio-next:` 开头，
+ * 不会碰到站点内容覆盖（content:*）和验证码/统计键。
+ *
+ * 范围：课表分享口令、应用内反馈/开发进度、AI 教务脚本上传、管理端读写。
+ * 不实现匿名统计、启动公告、赞赏名单、旧版加密 AI 代理，也不代理原服务器。
+ */
+
+export const NEXIO_BASE = '/Nexio-Next'
+
+const MAX_BODY_BYTES = 1024 * 1024
+const DEFAULT_SHARE_TTL_SECONDS = 30 * 60
+const SHARE_NOTE_LIMIT = 50
+const MAX_SHARE_NAME = 80
+const MAX_FEEDBACK_TITLE = 80
+const MAX_FEEDBACK_CONTENT = 2000
+const MAX_EMAIL = 120
+const MAX_SCHOOL = 64
+const MAX_SCRIPT = 512 * 1024
+const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/
+const SHARE_CODE_RE = /^[A-Za-z0-9_-]{8,32}$/
+const APPROVED_TYPES = new Set(['bug', 'feature'])
+const APPROVED_STATUSES = new Set(['open', 'reviewing', 'in_progress', 'fixed', 'closed', 'released'])
+
+const STATUS_LABELS: Record<string, string> = {
+  open: '已收到',
+  reviewing: '评估中',
+  in_progress: '处理中',
+  fixed: '已修复',
+  closed: '已关闭',
+  released: '已发布',
+}
+
+type JsonObject = Record<string, unknown>
+
+interface NexioShareRecord {
+  code: string
+  schedule_name: string
+  schedule_data: JsonObject
+  created_at: string
+  expires_at: string
+}
+
+interface FeedbackRecord extends JsonObject {
+  id: string
+  device_id: string
+  type: 'bug' | 'feature'
+  title: string
+  content: string
+  email: string
+  status: string
+  status_label: string
+  status_note: string
+  version: string
+  created_at: string
+  updated_at: string
+  timeline: Array<{ status: string; note: string; version: string; at: string }>
+  roadmap: boolean
+}
+
+interface KvListResult {
+  keys: { name: string }[]
+  list_complete: boolean
+  cursor?: string
+}
+
+type Env = ServerEnv & {
+  ADMIN_KV?: KvStore & {
+    list?(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<KvListResult>
+  }
+}
+
+/* ------------------------------ 响应和输入 ------------------------------ */
+
+function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extra,
+    },
+  })
+}
+
+function errorResponse(status: number, message: string): Response {
+  return json({ error: message }, status)
+}
+
+const isObject = (value: unknown): value is JsonObject =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function asString(value: unknown, max = 4000): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+}
+
+/** 备注与客户端 `Course.truncateNote()` 对齐：trim 后最多 50 个 UTF-16 单元，不切代理对。 */
+function truncateNote(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed.length <= SHARE_NOTE_LIMIT) return trimmed
+  const cut = /[\uD800-\uDBFF]/.test(trimmed[SHARE_NOTE_LIMIT - 1] ?? '')
+    ? SHARE_NOTE_LIMIT - 1
+    : SHARE_NOTE_LIMIT
+  return trimmed.slice(0, cut)
+}
+
+function sanitizeScheduleData(input: unknown): JsonObject | null {
+  if (!isObject(input)) return null
+  const copy = structuredClone(input) as JsonObject
+  if (Array.isArray(copy.courses)) {
+    for (const course of copy.courses) {
+      if (!isObject(course)) continue
+      if (typeof course.note === 'string') course.note = truncateNote(course.note)
+      if (isObject(course.weekNotes)) {
+        for (const key of Object.keys(course.weekNotes)) {
+          const note = course.weekNotes[key]
+          if (typeof note === 'string') course.weekNotes[key] = truncateNote(note)
+        }
+      }
+    }
+  }
+  return copy
+}
+
+function validateDeviceId(value: unknown): string | null {
+  return typeof value === 'string' && DEVICE_RE.test(value) ? value : null
+}
+
+function clientIp(request: Request): string {
+  return (
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'unknown'
+  )
+}
+
+function nowIso(now = Date.now()): string {
+  return new Date(now).toISOString().replace('T', ' ').slice(0, 19)
+}
+
+function randomToken(bytes = 12): string {
+  const data = new Uint8Array(bytes)
+  crypto.getRandomValues(data)
+  let binary = ''
+  for (const byte of data) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function shareCode(): string {
+  // 12 位 URL-safe、约 72 bit 随机；不是可枚举的顺序号。
+  return randomToken(9)
+}
+
+async function readJsonBody(request: Request, maxBytes = MAX_BODY_BYTES): Promise<unknown | Response> {
+  const header = request.headers.get('content-length')
+  if (header && Number(header) > maxBytes) return errorResponse(413, '请求体过大')
+  let text = ''
+  try {
+    text = await request.text()
+  } catch {
+    return errorResponse(400, '无法读取请求体')
+  }
+  if (new TextEncoder().encode(text).byteLength > maxBytes) return errorResponse(413, '请求体过大')
+  if (!text.trim()) return errorResponse(400, '请求体不能为空')
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return errorResponse(400, '请求体不是合法 JSON')
+  }
+}
+
+async function rateLimit(
+  kv: KvStore,
+  scope: string,
+  identity: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<Response | null> {
+  const safeId = encodeURIComponent(identity).replace(/%/g, '_').slice(0, 96)
+  const bucket = Math.floor(Date.now() / (windowSeconds * 1000))
+  const key = `nexio-next:rl:${scope}:${bucket}:${safeId}`
+  const current = Number((await kv.get(key)) ?? '0') || 0
+  if (current >= limit) return errorResponse(429, '请求太频繁，请稍后再试')
+  await kv.put(key, String(current + 1), { expirationTtl: Math.max(60, windowSeconds * 2) })
+  return null
+}
+
+/* ------------------------------ 课表分享 ------------------------------ */
+
+async function createShare(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const limited = await rateLimit(kv, 'share-create', clientIp(request), 20, 600)
+  if (limited) return limited
+
+  const raw = await readJsonBody(request)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+
+  const scheduleName = asString(raw.schedule_name, MAX_SHARE_NAME) || '我的课表'
+  const scheduleData = sanitizeScheduleData(raw.schedule_data)
+  if (!scheduleData) return errorResponse(400, 'schedule_data 必须是 JSON 对象')
+
+  const now = Date.now()
+  let code = shareCode()
+  for (let i = 0; i < 3; i += 1) {
+    if (!(await kv.get(`nexio-next:share:${code}`))) break
+    code = shareCode()
+  }
+  const expiresAt = now + DEFAULT_SHARE_TTL_SECONDS * 1000
+  const record: NexioShareRecord = {
+    code,
+    schedule_name: scheduleName,
+    schedule_data: scheduleData,
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(expiresAt).toISOString(),
+  }
+  await kv.put(`nexio-next:share:${code}`, JSON.stringify(record), {
+    expirationTtl: DEFAULT_SHARE_TTL_SECONDS,
+  })
+  return json({ code, schedule_name: scheduleName, expires_in: DEFAULT_SHARE_TTL_SECONDS }, 201)
+}
+
+async function getShare(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const code = new URL(request.url).searchParams.get('code')?.trim() ?? ''
+  if (!code || !SHARE_CODE_RE.test(code)) return errorResponse(404, '口令不存在或已过期')
+  const limited = await rateLimit(kv, 'share-get', clientIp(request), 120, 600)
+  if (limited) return limited
+  const raw = await kv.get(`nexio-next:share:${code}`)
+  if (!raw) return errorResponse(404, '口令不存在或已过期')
+  try {
+    const record = JSON.parse(raw) as NexioShareRecord
+    if (!record.schedule_data || !isObject(record.schedule_data)) throw new Error('bad record')
+    if (Date.parse(record.expires_at) <= Date.now()) return errorResponse(404, '口令不存在或已过期')
+    return json({
+      ok: true,
+      code: record.code,
+      schedule_name: record.schedule_name,
+      schedule_data: record.schedule_data,
+    })
+  } catch {
+    return errorResponse(404, '口令不存在或已过期')
+  }
+}
+
+/* ------------------------------ 反馈 ------------------------------ */
+
+function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObject {
+  const out: JsonObject = {
+    id: record.id,
+    type: record.type,
+    title: record.title,
+    summary: record.summary || '',
+    status: record.status,
+    status_label: record.status_label || STATUS_LABELS[record.status] || record.status,
+    status_note: record.status_note || '',
+    version: record.version || '',
+    updated_at: record.updated_at,
+  }
+  if (includeContent) {
+    out.content = record.content
+    out.created_at = record.created_at
+    out.timeline = record.timeline
+  }
+  return out
+}
+
+function hashKey(value: string): string {
+  // 索引键只保留 A-Za-z0-9_-，避免邮箱里的 @ . 造成 KV key 兼容问题
+  return value.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 120)
+}
+
+async function addIndex(kv: KvStore, key: string, id: string): Promise<void> {
+  const raw = await kv.get(key)
+  const list = raw ? (JSON.parse(raw) as string[]) : []
+  if (!Array.isArray(list)) return void (await kv.put(key, JSON.stringify([id])))
+  if (!list.includes(id)) list.push(id)
+  await kv.put(key, JSON.stringify(list))
+}
+
+async function removeIndex(kv: KvStore, key: string, id: string): Promise<void> {
+  const raw = await kv.get(key)
+  if (!raw) return
+  try {
+    const list = (JSON.parse(raw) as string[]).filter((x) => x !== id)
+    if (list.length) await kv.put(key, JSON.stringify(list))
+    else await kv.delete(key)
+  } catch {
+    /* ignore */
+  }
+}
+
+async function readIndexIds(kv: KvStore, keys: string[]): Promise<string[]> {
+  const ids = new Set<string>()
+  for (const key of keys) {
+    const raw = await kv.get(key)
+    if (!raw) continue
+    try {
+      const list = JSON.parse(raw) as string[]
+      if (Array.isArray(list)) for (const id of list) if (typeof id === 'string') ids.add(id)
+    } catch {
+      /* ignore */
+    }
+  }
+  return [...ids]
+}
+
+async function submitFeedback(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const limited = await rateLimit(kv, 'feedback-submit', clientIp(request), 12, 600)
+  if (limited) return limited
+
+  const raw = await readJsonBody(request, 32 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const deviceId = validateDeviceId(raw.device_id)
+  if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
+  const type = asString(raw.type, 12)
+  if (!APPROVED_TYPES.has(type)) return errorResponse(400, 'type 只能是 bug 或 feature')
+  const title = asString(raw.title, MAX_FEEDBACK_TITLE)
+  if (!title) return errorResponse(400, '请填写标题')
+  const content = asString(raw.content, MAX_FEEDBACK_CONTENT)
+  if (content.length < 5) return errorResponse(400, '反馈内容太短了，至少写 5 个字')
+  const email = asString(raw.email, MAX_EMAIL)
+
+  const now = new Date()
+  const id = `fb_${randomToken(9)}`
+  const timeline = [{ status: 'open', note: '已收到', version: '', at: nowIso(now.getTime()) }]
+  const record: FeedbackRecord = {
+    id,
+    device_id: deviceId,
+    type: type as 'bug' | 'feature',
+    title,
+    content,
+    email,
+    status: 'open',
+    status_label: STATUS_LABELS.open,
+    status_note: '',
+    version: '',
+    created_at: nowIso(now.getTime()),
+    updated_at: nowIso(now.getTime()),
+    timeline,
+    roadmap: false,
+    summary: '',
+    app_version: asString(raw.app_version, 40),
+    platform: asString(raw.platform, 20),
+    os_version: asString(raw.os_version, 40),
+    device_model: asString(raw.device_model, 80),
+    locale: asString(raw.locale, 20),
+  }
+  await kv.put(`nexio-next:fb:${id}`, JSON.stringify(record))
+  await kv.put(`nexio-next:doc:${id}`, '1')
+  await addIndex(kv, 'nexio-next:all', id)
+  await addIndex(kv, `nexio-next:dev:${hashKey(deviceId)}`, id)
+  if (email) await addIndex(kv, `nexio-next:mail:${hashKey(email)}`, id)
+  return json({ id }, 201)
+}
+
+async function listFeedbackKeys(kv: NonNullable<Env['ADMIN_KV']>): Promise<string[]> {
+  // 先用单个 all 索引键（写入即可读）；没有再回退到 KV list。
+  const allRaw = await kv.get('nexio-next:all')
+  if (allRaw) {
+    try {
+      const ids = JSON.parse(allRaw) as string[]
+      if (Array.isArray(ids) && ids.length) return ids.map((id) => 'nexio-next:fb:' + id)
+    } catch { /* fall through */ }
+  }
+  // 每次创建反馈都会写一个独立索引键（doc:<id>），避免依赖 KV list 的最终一致性。
+  const names: string[] = []
+  if (!kv.list) return names
+  let cursor: string | undefined
+  for (let pageNo = 0; pageNo < 50; pageNo += 1) {
+    const page = await kv.list({ prefix: 'nexio-next:doc:', limit: 200, cursor })
+    for (const key of page.keys) {
+      const id = key.name.slice('nexio-next:doc:'.length)
+      if (id) names.push('nexio-next:fb:' + id)
+    }
+    if (page.list_complete || !page.cursor) break
+    cursor = page.cursor
+  }
+  if (names.length === 0 && kv.list) {
+    // 兼容升级前已存在的旧记录
+    for (let pageNo = 0; pageNo < 50; pageNo += 1) {
+      const page = await kv.list({ prefix: 'nexio-next:fb:', limit: 200, cursor })
+      for (const key of page.keys) names.push(key.name)
+      if (page.list_complete || !page.cursor) break
+      cursor = page.cursor
+    }
+  }
+  return names
+}
+
+async function mineFeedback(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const url = new URL(request.url)
+  const deviceId = validateDeviceId(url.searchParams.get('device_id'))
+  if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
+  const email = (url.searchParams.get('email') ?? '').trim().toLowerCase()
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 100))
+  const indexKeys = [`nexio-next:dev:${hashKey(deviceId)}`]
+  if (email) indexKeys.push(`nexio-next:mail:${hashKey(email)}`)
+  let ids = await readIndexIds(kv, indexKeys)
+  if (ids.length === 0) {
+    // 兼容升级前的老记录（或索引尚未建立）
+    const names = await listFeedbackKeys(kv)
+    ids = names.map((n) => n.slice('nexio-next:fb:'.length))
+  }
+  const records: FeedbackRecord[] = []
+  for (const id of ids) {
+    const raw = await kv.get(`nexio-next:fb:${id}`)
+    if (!raw) continue
+    try {
+      const record = JSON.parse(raw) as FeedbackRecord
+      if (record.device_id === deviceId || (email && record.email.toLowerCase() === email)) records.push(record)
+    } catch {
+      /* 跳过损坏记录 */
+    }
+  }
+  records.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+  return json({ records: records.slice(0, limit).map((r) => feedbackPublic(r)) })
+}
+
+async function deleteFeedback(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 16 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const deviceId = validateDeviceId(raw.device_id)
+  if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
+  const id = asString(raw.id, 80)
+  if (!id) return errorResponse(400, '缺少反馈编号')
+  const key = `nexio-next:fb:${id}`
+  const stored = await kv.get(key)
+  if (!stored) return errorResponse(404, '反馈不存在')
+  let record: FeedbackRecord
+  try {
+    record = JSON.parse(stored) as FeedbackRecord
+    if (record.device_id !== deviceId) return errorResponse(403, '无权删除这条反馈')
+  } catch {
+    return errorResponse(404, '反馈不存在')
+  }
+  await kv.delete(key)
+  await kv.delete(`nexio-next:doc:${id}`)
+  await removeIndex(kv, 'nexio-next:all', id)
+  await removeIndex(kv, `nexio-next:dev:${hashKey(record.device_id)}`, id)
+  if (record.email) await removeIndex(kv, `nexio-next:mail:${hashKey(record.email)}`, id)
+  return json({ ok: true })
+}
+
+async function roadmapFeedback(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const url = new URL(request.url)
+  const type = url.searchParams.get('type') ?? ''
+  if (type && !APPROVED_TYPES.has(type)) return errorResponse(400, 'type 只能是 bug 或 feature')
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 10))
+  const rawIds = await kv.get('nexio-next:roadmap')
+  let ids: string[] = []
+  if (rawIds) { try { const arr = JSON.parse(rawIds); if (Array.isArray(arr)) ids = arr.filter((x) => typeof x === 'string') } catch { /* ignore */ } }
+  if (!ids.length) {
+    const names = await listFeedbackKeys(kv)
+    ids = names.map((n) => n.slice('nexio-next:fb:'.length))
+  }
+  const records: FeedbackRecord[] = []
+  for (const id of ids) {
+    const raw = await kv.get(`nexio-next:fb:${id}`)
+    if (!raw) continue
+    try {
+      const record = JSON.parse(raw) as FeedbackRecord
+      if (!record.roadmap) continue
+      if (type && record.type !== type) continue
+      records.push(record)
+    } catch { /* skip */ }
+  }
+  records.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, false)), has_more: offset + limit < records.length })
+}
+
+/* ------------------------------ AI 教务脚本 ------------------------------ */
+
+async function uploadEduScript(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const limited = await rateLimit(kv, 'edu-upload', clientIp(request), 10, 600)
+  if (limited) return limited
+  const raw = await readJsonBody(request, MAX_BODY_BYTES)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const school = asString(raw.school, MAX_SCHOOL)
+  if (!school) return errorResponse(400, '请填写学校名')
+  const script = typeof raw.script === 'string' ? raw.script : ''
+  if (!script.trim()) return errorResponse(400, '脚本不能为空')
+  if (script.length > MAX_SCRIPT) return errorResponse(413, '脚本过大')
+  const id = `edu_${randomToken(9)}`
+  const record = {
+    id,
+    school,
+    page_url: asString(raw.page_url, 1000),
+    note: asString(raw.note, 500),
+    script,
+    ok: raw.ok === true,
+    course_count: Number.isFinite(Number(raw.course_count)) ? Math.max(0, Math.trunc(Number(raw.course_count))) : 0,
+    device_id: validateDeviceId(raw.device_id) ?? '',
+    session_id: asString(raw.session_id, 120),
+    app_version: asString(raw.app_version, 40),
+    platform: asString(raw.platform, 20),
+    created_at: new Date().toISOString(),
+  }
+  await kv.put(`nexio-next:edu:${id}`, JSON.stringify(record))
+  return json({ id }, 201)
+}
+
+/* ------------------------------ 管理端（复用站点后台会话） ------------------------------ */
+
+async function adminRecords(env: Env, kind: string): Promise<JsonObject[]> {
+  const kv = env.ADMIN_KV
+  if (!kv) return []
+  const names = kind === 'edu' ? await listEduKeys(kv) : await listFeedbackKeys(kv)
+  if (!names.length) return []
+  const rows: JsonObject[] = []
+  for (const name of names) {
+    const raw = await kv.get(name)
+    if (!raw) continue
+    try {
+      const record = JSON.parse(raw) as JsonObject
+      if (kind === 'fbs' || kind === 'fb') {
+        rows.push({ ...record })
+      } else {
+        rows.push({ ...record, script: typeof record.script === 'string' ? record.script.slice(0, 2000) : '' })
+      }
+    } catch {
+      /* skip */
+    }
+  }
+  rows.sort((a, b) => String(b.updated_at ?? b.created_at ?? '').localeCompare(String(a.updated_at ?? a.created_at ?? '')))
+  return rows
+}
+
+async function listEduKeys(kv: NonNullable<Env['ADMIN_KV']>): Promise<string[]> {
+  if (!kv.list) return []
+  const names: string[] = []
+  let cursor: string | undefined
+  for (let i = 0; i < 50; i += 1) {
+    const page = await kv.list({ prefix: 'nexio-next:edu:', limit: 200, cursor })
+    for (const key of page.keys) names.push(key.name)
+    if (page.list_complete || !page.cursor) break
+    cursor = page.cursor
+  }
+  return names
+}
+
+async function adminFeedbackList(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
+  const kind = url.searchParams.get('kind') || 'fb'
+  if (kind !== 'fb' && kind !== 'edu') return errorResponse(400, 'kind 只能是 fb 或 edu')
+  return json({ records: await adminRecords(env, kind) })
+}
+
+async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 32 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const id = asString(raw.id, 80)
+  if (!id) return errorResponse(400, '缺少反馈编号')
+  const key = `nexio-next:fb:${id}`
+  const stored = await kv.get(key)
+  if (!stored) return errorResponse(404, '反馈不存在')
+  let record: FeedbackRecord
+  try {
+    record = JSON.parse(stored) as FeedbackRecord
+  } catch {
+    return errorResponse(500, '反馈记录损坏')
+  }
+  const status = asString(raw.status, 24)
+  if (status && !APPROVED_STATUSES.has(status)) return errorResponse(400, 'status 不合法')
+  const note = asString(raw.status_note, 300)
+  const version = asString(raw.version, 40)
+  const summary = asString(raw.summary, 300)
+  const roadmap = raw.roadmap === undefined ? record.roadmap : raw.roadmap === true
+  const changedStatus = Boolean(status && status !== record.status)
+  if (changedStatus) {
+    record.status = status
+    record.status_label = STATUS_LABELS[status] || status
+    record.version = version || record.version
+    record.timeline = Array.isArray(record.timeline) ? record.timeline : []
+    record.timeline.push({ status, note, version, at: nowIso() })
+  } else if (note || version || changedStatus) {
+    if (note) record.status_note = note
+    if (version) record.version = version
+  }
+  if (summary) record.summary = summary
+  record.roadmap = roadmap
+  if (note) record.status_note = note
+  record.updated_at = nowIso()
+  await kv.put(key, JSON.stringify(record))
+  if (record.roadmap) await addIndex(kv, 'nexio-next:roadmap', id)
+  else await removeIndex(kv, 'nexio-next:roadmap', id)
+  return json({ ok: true, record })
+}
+
+async function adminFeedbackDelete(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 16 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const id = asString(raw.id, 80)
+  if (!id) return errorResponse(400, '缺少反馈编号')
+  const stored = await kv.get(`nexio-next:fb:${id}`)
+  if (stored) {
+    try {
+      const record = JSON.parse(stored) as FeedbackRecord
+      await removeIndex(kv, 'nexio-next:all', id)
+      await removeIndex(kv, `nexio-next:dev:${hashKey(record.device_id)}`, id)
+      if (record.email) await removeIndex(kv, `nexio-next:mail:${hashKey(record.email)}`, id)
+    } catch { /* ignore */ }
+  }
+  await kv.delete(`nexio-next:fb:${id}`)
+  await kv.delete(`nexio-next:doc:${id}`)
+  return json({ ok: true })
+}
+
+
+/** /admin/api/nexio/feedback* —— 复用 /admin 会话 cookie。 */
+export async function handleNexioAdmin(request: Request, env: Env, subroute: string): Promise<Response> {
+  const method = request.method.toUpperCase()
+  if (subroute === 'feedback') {
+    if (method === 'GET') return adminFeedbackList(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (subroute === 'feedback/update') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminFeedbackUpdate(request, env)
+  }
+  if (subroute === 'feedback/delete') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminFeedbackDelete(request, env)
+  }
+  return errorResponse(404, '接口不存在')
+}
+
+/* ------------------------------ 路由入口 ------------------------------ */
+
+export function isNexioPath(pathname: string): boolean {
+  return pathname === NEXIO_BASE || pathname === `${NEXIO_BASE}/` || pathname.startsWith(`${NEXIO_BASE}/api/`)
+}
+
+export async function handleNexioApi(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
+  const pathname = url.pathname
+  if (pathname === NEXIO_BASE || pathname === `${NEXIO_BASE}/`) {
+    return errorResponse(404, '接口不存在')
+  }
+  const route = pathname.slice(`${NEXIO_BASE}/api`.length).replace(/\/+$/, '') || '/'
+  const method = request.method.toUpperCase()
+
+  if (route === '/share') {
+    if (method === 'POST') return createShare(request, env)
+    if (method === 'GET') return getShare(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/feedback') {
+    if (method === 'POST') return submitFeedback(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/feedback/mine') {
+    if (method === 'GET') return mineFeedback(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/feedback/delete') {
+    if (method === 'POST') return deleteFeedback(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/feedback/roadmap') {
+    if (method === 'GET') return roadmapFeedback(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/ai/edu-scripts') {
+    if (method === 'POST') return uploadEduScript(request, env)
+    return errorResponse(405, '方法不允许')
+  }
+
+  // 明确不提供的旧接口：统计 / 公告 / 赞赏 / 旧 AI 代理
+  if (
+    route === '/stats/report' ||
+    route === '/notice' ||
+    route === '/appreciations' ||
+    route === '/appreciations/top' ||
+    route === '/ai' ||
+    route === '/ai/public-key'
+  ) {
+    return errorResponse(404, 'Nexio Next 不提供这个接口')
+  }
+  return errorResponse(404, '接口不存在')
+}

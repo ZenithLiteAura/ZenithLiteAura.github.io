@@ -304,3 +304,12 @@
   .admin-link-row{ grid-template-columns: auto 1fr auto auto auto }
   .admin-link-row > :nth-child(4){ grid-column: 2 / -1; order: 9 }
 }
+
+
+/* Nexio Next 反馈管理 */
+.admin-nexio-list { display: flex; flex-direction: column; gap: .9rem; margin-top: 1rem }
+.admin-nexio-item { padding: 1rem; background: var(--bg-2); }
+.admin-nexio-top { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap }
+.admin-nexio-content { margin-top: .6rem; color: var(--text-2); font-size: .9rem; line-height: 1.7; white-space: pre-wrap; word-break: break-word }
+.admin-check { display: flex; align-items: center; gap: .5rem; min-height: 40px; color: var(--text-2); font-family: var(--font-mono); font-size: .76rem }
+.admin-check input { accent-color: var(--primary) }
