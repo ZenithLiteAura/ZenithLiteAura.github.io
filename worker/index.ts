@@ -1,4 +1,4 @@
-﻿import { handleAdminApi } from '../src/admin/admin-api'
+import { handleAdminApi } from '../src/admin/admin-api'
 import { isAdminApiPath } from '../src/admin/admin-shared'
 import { handlePublicContent } from '../src/content/content-api'
 import { isPublicContentPath } from '../src/content/content-shared'
@@ -39,6 +39,11 @@ export default {
 
     if (isCapApiPath(pathname)) {
       return handleCapApi(request, env)
+    }
+
+    // Nexio Next 自建 API（/Nexio-Next/api/*）
+    if (isNexioPath(pathname)) {
+      return handleNexioApi(request, env)
     }
 
     if (env.ASSETS) {
