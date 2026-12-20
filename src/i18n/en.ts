@@ -205,4 +205,15 @@ export const en: Dict = {
   'admin.nexioStatus.in_progressBug': 'Fixing',
   'admin.nexioStatus.in_progressFeature': 'In development',
 
+  'admin.nexioStatsTitle': 'Anonymous stats',
+  'admin.nexioStatsLoading': 'Loading stats…',
+  'admin.nexioStatsInstalls': 'Total install devices',
+  'admin.nexioStatsActive': 'Total active devices',
+  'admin.nexioStatsDau': 'Active today (DAU)',
+  'admin.nexioStatsPlatforms': 'By platform',
+  'admin.nexioStatsVersions': 'By version (top 5)',
+  'admin.nexioStatsInstallsShort': 'installs',
+  'admin.nexioStatsActiveShort': 'active',
+  'admin.nexioStatsEmpty': 'No data yet',
+
 }

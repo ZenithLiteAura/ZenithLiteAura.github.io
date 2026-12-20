@@ -6,8 +6,8 @@ import type { KvStore, ServerEnv } from '../server-shared.ts'
  * 直接复用站点的 ADMIN_KV；键空间全部以 `nexio-next:` 开头，
  * 不会碰到站点内容覆盖（content:*）和验证码/统计键。
  *
- * 范围：课表分享口令、应用内反馈/开发进度、AI 教务脚本上传、管理端读写。
- * 不实现匿名统计、启动公告、赞赏名单、旧版加密 AI 代理，也不代理原服务器。
+ * 范围：课表分享口令、应用内反馈/开发进度、匿名统计、AI 教务脚本上传、管理端读写。
+ * 不实现启动公告、赞赏名单、旧版加密 AI 代理，也不代理原服务器。
  */
 
 export const NEXIO_BASE = '/Nexio-Next'
@@ -22,6 +22,17 @@ const MAX_EMAIL = 120
 const MAX_SCHOOL = 64
 const MAX_SCRIPT = 512 * 1024
 const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/
+const STATS_DEVICE_RE = /^[A-Za-z0-9_-]{1,128}$/
+const STATS_PLATFORMS = ['android', 'ios', 'harmony', 'desktop'] as const
+type StatsPlatform = (typeof STATS_PLATFORMS)[number]
+const STATS_PLATFORM_SET = new Set<string>(STATS_PLATFORMS)
+const STATS_BODY_LIMIT = 16 * 1024
+const STATS_INSTALL_PREFIX = 'nexio-next:stats:install:'
+const STATS_ACTIVE_PREFIX = 'nexio-next:stats:active:'
+const STATS_RATE_LIMIT = 120
+const STATS_RATE_WINDOW_SECONDS = 600
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
 const SHARE_CODE_RE = /^[A-Za-z0-9_-]{8,32}$/
 const APPROVED_TYPES = new Set(['bug', 'feature'])
 // 原版 Nexio 客户端状态词表（10 个）。自建云端首版曾用 open/reviewing/in_progress/fixed/released/closed 六态，
@@ -88,6 +99,24 @@ interface FeedbackRecord extends JsonObject {
   updated_at: string
   timeline: Array<{ status: string; note: string; version: string; at: string }>
   roadmap: boolean
+}
+
+interface StatsInstallRecord {
+  first_seen_at: string
+  app_version: string
+  device_model: string
+  brand: string
+  manufacturer: string
+  android_version: string
+  sdk_level: number
+  platform: StatsPlatform
+}
+
+interface StatsActiveRecord {
+  date: string
+  app_version: string
+  platform: StatsPlatform
+  recorded_at: string
 }
 
 interface KvListResult {
@@ -551,6 +580,235 @@ async function uploadEduScript(request: Request, env: Env): Promise<Response> {
   return json({ id }, 201)
 }
 
+/* ------------------------------ 匿名统计 ------------------------------ */
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/** 自然日按 Asia/Shanghai（UTC+8）计算。 */
+function shanghaiDate(nowMs: number): string {
+  return new Date(nowMs + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+async function reportStats(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+
+  // 复用限流机制，但 IP 先做 SHA-256，KV 里不保存明文 IP / User-Agent。
+  const ipHash = await sha256Hex(clientIp(request))
+  const limited = await rateLimit(kv, 'stats-report', ipHash, STATS_RATE_LIMIT, STATS_RATE_WINDOW_SECONDS)
+  if (limited) return limited
+
+  const raw = await readJsonBody(request, STATS_BODY_LIMIT)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+
+  const eventType = raw.event_type
+  if (eventType !== 'install' && eventType !== 'active') {
+    return errorResponse(400, 'event_type 只能是 install 或 active')
+  }
+
+  const deviceId = raw.device_id
+  if (typeof deviceId !== 'string' || !STATS_DEVICE_RE.test(deviceId)) {
+    return errorResponse(400, 'device_id 不合法')
+  }
+
+  const timestamp = raw.timestamp
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return errorResponse(400, 'timestamp 必须是有效的毫秒时间戳')
+  }
+
+  const platformRaw = raw.platform
+  if (typeof platformRaw !== 'string' || !STATS_PLATFORM_SET.has(platformRaw)) {
+    return errorResponse(400, 'platform 不合法')
+  }
+  const platform = platformRaw as StatsPlatform
+
+  if (
+    raw.sdk_level !== undefined &&
+    (typeof raw.sdk_level !== 'number' || !Number.isInteger(raw.sdk_level) || raw.sdk_level < 0)
+  ) {
+    return errorResponse(400, 'sdk_level 必须是非负整数')
+  }
+  const sdkLevel = typeof raw.sdk_level === 'number' ? raw.sdk_level : 0
+
+  const appVersion = asString(raw.app_version, 40)
+  const deviceModel = asString(raw.device_model, 80)
+  const brand = asString(raw.brand, 80)
+  const manufacturer = asString(raw.manufacturer, 80)
+  const androidVersion = asString(raw.android_version, 40)
+
+  const now = Date.now()
+  const deviceHash = await sha256Hex(deviceId)
+
+  if (eventType === 'install') {
+    const key = `${STATS_INSTALL_PREFIX}${deviceHash}`
+    // 同一 device 只保留第一次 install；重复上报幂等返回 ok。
+    if (!(await kv.get(key))) {
+      const record: StatsInstallRecord = {
+        first_seen_at: new Date(now).toISOString(),
+        app_version: appVersion,
+        device_model: deviceModel,
+        brand,
+        manufacturer,
+        android_version: androidVersion,
+        sdk_level: sdkLevel,
+        platform,
+      }
+      await kv.put(key, JSON.stringify(record))
+    }
+    return json({ ok: true })
+  }
+
+  // 日期以服务端当前时间的 Asia/Shanghai 自然日为准；timestamp 仅做有效性校验。
+  const date = shanghaiDate(now)
+  const activeKey = `${STATS_ACTIVE_PREFIX}${date}:${deviceHash}`
+  const record: StatsActiveRecord = {
+    date,
+    app_version: appVersion,
+    platform,
+    recorded_at: new Date(now).toISOString(),
+  }
+  await kv.put(activeKey, JSON.stringify(record))
+  return json({ ok: true })
+}
+
+async function listKvKeys(
+  kv: NonNullable<Env['ADMIN_KV']>,
+  prefix: string,
+): Promise<string[]> {
+  const list = kv.list?.bind(kv)
+  if (!list) return []
+  const names: string[] = []
+  let cursor: string | undefined
+  for (let pageNo = 0; pageNo < 500; pageNo += 1) {
+    const page = await list({ prefix, limit: 200, cursor })
+    for (const key of page.keys) names.push(key.name)
+    if (page.list_complete || !page.cursor) break
+    cursor = page.cursor
+  }
+  return names
+}
+
+type StatsCounts = { installs: number; active: number }
+type StatsPlatforms = Record<StatsPlatform, StatsCounts>
+
+function emptyStatsPlatforms(): StatsPlatforms {
+  return {
+    android: { installs: 0, active: 0 },
+    ios: { installs: 0, active: 0 },
+    harmony: { installs: 0, active: 0 },
+    desktop: { installs: 0, active: 0 },
+  }
+}
+
+async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+
+  const platforms = emptyStatsPlatforms()
+  const versions: Record<string, StatsCounts> = {}
+  const versionCounts = (version: string): StatsCounts => {
+    if (!versions[version]) versions[version] = { installs: 0, active: 0 }
+    return versions[version]
+  }
+
+  // 安装：按 deviceHash 唯一计数，读时去重。
+  const installKeys = await listKvKeys(kv, STATS_INSTALL_PREFIX)
+  const installDevices = new Set<string>()
+  for (const key of installKeys) {
+    const hash = key.slice(STATS_INSTALL_PREFIX.length)
+    if (!hash || installDevices.has(hash)) continue
+    installDevices.add(hash)
+    let platform: StatsPlatform = 'desktop'
+    let version = 'unknown'
+    const raw = await kv.get(key)
+    if (raw) {
+      try {
+        const record = JSON.parse(raw) as Partial<StatsInstallRecord>
+        if (typeof record.platform === 'string' && STATS_PLATFORM_SET.has(record.platform)) {
+          platform = record.platform as StatsPlatform
+        }
+        if (typeof record.app_version === 'string' && record.app_version) version = record.app_version
+      } catch {
+        /* 损坏记录按默认维度统计 */
+      }
+    }
+    platforms[platform].installs += 1
+    versionCounts(version).installs += 1
+  }
+
+  // 活跃：按 日期 + deviceHash 唯一计数；同设备跨日不重复计入 total_active_devices。
+  const activeKeys = await listKvKeys(kv, STATS_ACTIVE_PREFIX)
+  const activeDevices = new Set<string>()
+  const dailySets = new Map<string, Set<string>>()
+  const latestByDevice = new Map<string, { date: string; platform: StatsPlatform; version: string }>()
+  for (const key of activeKeys) {
+    const rest = key.slice(STATS_ACTIVE_PREFIX.length)
+    const sep = rest.indexOf(':')
+    if (sep <= 0) continue
+    const date = rest.slice(0, sep)
+    const hash = rest.slice(sep + 1)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !hash) continue
+    activeDevices.add(hash)
+    let daySet = dailySets.get(date)
+    if (!daySet) {
+      daySet = new Set<string>()
+      dailySets.set(date, daySet)
+    }
+    daySet.add(hash)
+
+    let platform: StatsPlatform = 'desktop'
+    let version = 'unknown'
+    const raw = await kv.get(key)
+    if (raw) {
+      try {
+        const record = JSON.parse(raw) as Partial<StatsActiveRecord>
+        if (typeof record.platform === 'string' && STATS_PLATFORM_SET.has(record.platform)) {
+          platform = record.platform as StatsPlatform
+        }
+        if (typeof record.app_version === 'string' && record.app_version) version = record.app_version
+      } catch {
+        /* ignore */
+      }
+    }
+    const prev = latestByDevice.get(hash)
+    if (!prev || date > prev.date) latestByDevice.set(hash, { date, platform, version })
+  }
+
+  for (const item of latestByDevice.values()) {
+    platforms[item.platform].active += 1
+    versionCounts(item.version).active += 1
+  }
+
+  const today = shanghaiDate(now)
+  const daily: Array<{ date: string; active: number }> = []
+  for (let offset = 29; offset >= 0; offset -= 1) {
+    const date = shanghaiDate(now - offset * DAY_MS)
+    daily.push({ date, active: dailySets.get(date)?.size ?? 0 })
+  }
+
+  const sortedVersions = Object.fromEntries(
+    Object.entries(versions).sort(
+      (a, b) => b[1].installs + b[1].active - (a[1].installs + a[1].active),
+    ),
+  )
+
+  return json({
+    ok: true,
+    total_installs: installDevices.size,
+    total_active_devices: activeDevices.size,
+    dau: dailySets.get(today)?.size ?? 0,
+    daily,
+    platforms,
+    versions: sortedVersions,
+  })
+}
+
 /* ------------------------------ 管理端（复用站点后台会话） ------------------------------ */
 
 async function adminRecords(env: Env, kind: string): Promise<JsonObject[]> {
@@ -675,6 +933,10 @@ async function adminFeedbackDelete(request: Request, env: Env): Promise<Response
 /** /admin/api/nexio/feedback* —— 复用 /admin 会话 cookie。 */
 export async function handleNexioAdmin(request: Request, env: Env, subroute: string): Promise<Response> {
   const method = request.method.toUpperCase()
+  if (subroute === 'stats') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    return buildStatsSummary(env)
+  }
   if (subroute === 'feedback') {
     if (method === 'GET') return adminFeedbackList(request, env)
     return errorResponse(405, '方法不允许')
@@ -726,14 +988,17 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
     if (method === 'GET') return roadmapFeedback(request, env)
     return errorResponse(405, '方法不允许')
   }
+  if (route === '/stats/report') {
+    if (method === 'POST') return reportStats(request, env)
+    return errorResponse(405, '方法不允许')
+  }
   if (route === '/ai/edu-scripts') {
     if (method === 'POST') return uploadEduScript(request, env)
     return errorResponse(405, '方法不允许')
   }
 
-  // 明确不提供的旧接口：统计 / 公告 / 赞赏 / 旧 AI 代理
+  // 明确不提供的旧接口：公告 / 赞赏 / 旧 AI 代理
   if (
-    route === '/stats/report' ||
     route === '/notice' ||
     route === '/appreciations' ||
     route === '/appreciations/top' ||

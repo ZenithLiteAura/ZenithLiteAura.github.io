@@ -314,6 +314,25 @@
 .admin-check { display: flex; align-items: center; gap: .5rem; min-height: 40px; color: var(--text-2); font-family: var(--font-mono); font-size: .76rem }
 .admin-check input { accent-color: var(--primary) }
 
+/* Nexio Next 匿名统计（只读） */
+.admin-nexio-wrap{ display:flex; flex-direction:column; gap:1.1rem }
+.admin-stats-block{ background:transparent; border:none; padding:0 }
+.admin-stats-body{ margin-top:1rem }
+.admin-stats-grid{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.75rem }
+.admin-stat{ display:flex; flex-direction:column; gap:.35rem; padding:1rem; border:1px solid var(--line); border-radius:4px; background:var(--card) }
+.admin-stat__value{ font-family:var(--font-sans); font-size:1.6rem; font-weight:500; line-height:1.1 }
+.admin-stat__label{ font-size:.66rem }
+.admin-stats-breakdown{ display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-top:1rem }
+.admin-stats-col{ border:1px solid var(--line); border-radius:4px; padding:.9rem 1rem; background:var(--card) }
+.admin-stats-sub{ font-family:var(--font-mono); font-size:.68rem; letter-spacing:.1em; text-transform:uppercase; color:var(--text-3); font-weight:500 }
+.admin-stats-row{ display:flex; justify-content:space-between; gap:.75rem; padding:.5rem 0; border-bottom:1px solid var(--line); font-size:.78rem }
+.admin-stats-row:last-child{ border-bottom:none }
+.admin-stats-row__vals{ color:var(--text-3); text-align:right; white-space:nowrap }
+@media (max-width:640px){
+  .admin-stats-grid{ grid-template-columns:1fr }
+  .admin-stats-breakdown{ grid-template-columns:1fr }
+}
+
 
 /* ====== 二级页面导航 ====== */
 .admin-head--nav { margin-bottom: .2rem }

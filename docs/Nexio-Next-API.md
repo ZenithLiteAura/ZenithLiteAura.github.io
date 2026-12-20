@@ -2,7 +2,7 @@
 
 > 站点：`https://zenithliteaura.site`
 > 上线日期：2026-12-20
-> 状态：已上线（Cloudflare Worker 路由，复用站点的 `ADMIN_KV`）
+> 状态：现有接口已上线；匿名统计为本次新增（本地实现与验收通过，尚未部署）
 > 关联源码：`worker/index.ts`、`src/nexionext/nexio-api.ts`、`src/admin/nexio-panel.ts`
 
 公开页：`https://zenithliteaura.site/projects/nexionext/`
@@ -22,12 +22,14 @@
 | 删除自己的反馈 | `POST` | `/Nexio-Next/api/feedback/delete` |
 | 公开开发进度 | `GET` | `/Nexio-Next/api/feedback/roadmap` |
 | AI 教务脚本上传（P2） | `POST` | `/Nexio-Next/api/ai/edu-scripts` |
+| 匿名统计上报 | `POST` | `/Nexio-Next/api/stats/report` |
 | 管理端：列出反馈 | `GET` | `/admin/api/nexio/feedback?kind=fb` |
 | 管理端：更新状态/公开 | `POST` | `/admin/api/nexio/feedback/update` |
 | 管理端：删除反馈 | `POST` | `/admin/api/nexio/feedback/delete` |
+| 管理端：匿名统计汇总（只读） | `GET` | `/admin/api/nexio/stats` |
 | 管理端：会话检查 | `GET` | `/admin/api/nexio/session` |
 
-明确不实现：匿名统计 `/stats/report`、启动公告 `/notice`、赞赏 `/appreciations*`、旧加密 AI `/ai`、`/ai/public-key`。访问会返回 404 JSON。
+明确不实现：启动公告 `/notice`、赞赏 `/appreciations*`、旧加密 AI `/ai`、`/ai/public-key`。访问会返回 404 JSON。
 
 ---
 
@@ -164,7 +166,89 @@
 
 ---
 
-## 5. 管理端
+## 5. 匿名统计
+
+### 上报 `POST /Nexio-Next/api/stats/report`
+
+无需登录、Token、Cookie；客户端若携带 `X-Nexio-Key` 直接忽略。只接受 POST，其它方法（GET/HEAD 等）返回 `405 { "error": "方法不允许" }`。请求体上限 **16 KiB**，超限返回 `413 { "error": "请求体过大" }`。
+
+请求体（字段名沿用 Android/iOS/OHOS 客户端 `StatsReporter`）：
+
+```json
+{
+  "device_id": "stable-anonymous-device-id",
+  "event_type": "install",
+  "timestamp": 1766212345678,
+  "app_version": "2.0.5",
+  "device_model": "设备型号",
+  "brand": "品牌",
+  "manufacturer": "厂商",
+  "android_version": "16",
+  "sdk_level": 35,
+  "platform": "android"
+}
+```
+
+校验规则：
+
+- 必须是 JSON 对象，否则 400。
+- `event_type` 仅允许 `install` / `active`，其它 400。
+- `device_id` 必须是字符串，匹配 `^[A-Za-z0-9_-]{1,128}$`，缺失/非法/超长 400。
+- `timestamp` 必须是有限正数（毫秒），无效 400；**仅做有效性校验，不参与日期切分**。
+- `platform` 仅接受 `android` / `ios` / `harmony` / `desktop`，其它 400。
+- `sdk_level` 必须是非负整数（缺省按 0）；非法 400。
+- `app_version` ≤40、`device_model` / `brand` / `manufacturer` ≤80、`android_version` ≤40；超长按上限截断。
+- 多余字段一律忽略，不信任。
+
+成功返回 `200 {"ok": true}`。
+
+幂等与统计口径：
+
+- **install**：同一 `device_id` 只计一次安装；首次 install 记录首装时间（服务端收到时间）、版本、平台、设备信息；重复 install 返回 200，不重复计数、不报错。
+- **active**：同一 `device_id` 同一自然日只计一次活跃；自然日按 **Asia/Shanghai（UTC+8）的 `YYYY-MM-DD`** 计算，**以服务端当前时间为准**。重复 active 返回 200，不重复增加 DAU。
+- **限流**：每 IP 每 10 分钟 120 次，超限返回 `429` JSON；限流使用独立前缀 `nexio-next:rl:stats-report:*`，与分享/反馈互不影响。IP 先做 SHA-256 哈希再进入 KV key。
+- **隐私**：`device_id` 以 SHA-256 哈希后作为 KV 键；不保存明文 `device_id`、IP、User-Agent、原始请求体，也不把原始请求体或 `device_id` 写入普通日志。
+
+KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
+
+- `nexio-next:stats:install:<deviceHash>`：首次安装记录（JSON）
+- `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>`：每日活跃标记（JSON）
+- `nexio-next:rl:stats-report:<bucket>:<ipHash>`：统计限流计数（TTL）
+
+### 管理端汇总 `GET /admin/api/nexio/stats`
+
+需要现有管理员会话（未登录 401），只读。返回示例：
+
+```json
+{
+  "ok": true,
+  "total_installs": 2,
+  "total_active_devices": 1,
+  "dau": 1,
+  "daily": [{ "date": "2026-12-20", "active": 1 }],
+  "platforms": {
+    "android": { "installs": 2, "active": 1 },
+    "ios": { "installs": 0, "active": 0 },
+    "harmony": { "installs": 0, "active": 0 },
+    "desktop": { "installs": 0, "active": 0 }
+  },
+  "versions": { "2.0.5": { "installs": 2, "active": 1 } }
+}
+```
+
+- `total_installs`：按唯一 `deviceHash` 去重后的安装设备数
+- `total_active_devices`：按唯一 `deviceHash` 去重后的活跃设备数（跨日去重）
+- `dau`：今天（Asia/Shanghai）的活跃设备数
+- `daily`：最近 30 天（含今天）每天的活跃设备数 `[{date, active}]`，按日期升序
+- `platforms`：安装数按首次 install 的平台；活跃数按该设备最近一次 active 的平台（每设备只计一次）
+- `versions`：同口径按 `app_version` 统计；空值归为 `unknown`
+- 汇总时对 KV 键/设备哈希去重，重复上报不会重复计数。
+
+后台 UI：「Nexio Next 反馈」二级页顶部有「匿名统计」只读卡片，显示总安装设备、总活跃设备、今日 DAU、平台分布与版本分布。
+
+---
+
+## 6. 管理端
 
 复用 `/admin` 的登录会话（HttpOnly cookie，Path=/admin）。
 
@@ -190,29 +274,32 @@
 后台 UI：`/admin` 登录后先看到两个二级入口：「链接页」和「Nexio Next 反馈」。
 
 - 链接页：管理 `/links/` 的排列、链接与顺序
-- Nexio Next 反馈：筛选（状态 / 类型 / 关键字）、改状态、备注、版本、摘要、公开开关、删除反馈；更新成功后反馈卡片会出现明显的「✓ 已更新 + 新状态」徽标，顶部也会提示
+- Nexio Next 反馈：顶部「匿名统计」只读卡片；反馈筛选（状态 / 类型 / 关键字）、改状态、备注、版本、摘要、公开开关、删除反馈；更新成功后反馈卡片会出现明显的「✓ 已更新 + 新状态」徽标，顶部也会提示
 
 - 状态词表按原版客户端：`pending` 待处理 → `received` 已收到 → `reviewing` 评估中 → `planned` 已排期 → `in_progress` 修复中（Bug）/开发中（新功能）→ `done` 开发完成 → `pending_release` 开发完成待发版 → `released` 已发版；终止态 `rejected` 暂不采纳、`duplicate` 重复提交。新提交的反馈默认 `pending`（待处理）。
 
 ---
 
-## 6. 存储与兼容性
+## 7. 存储与兼容性
 
 - 全部数据存在 `ADMIN_KV`，键前缀 `nexio-next:`：
   - `nexio-next:share:<code>`（TTL 1800s）
   - `nexio-next:fb:<id>`
   - `nexio-next:edu:<id>`
-  - `nexio-next:rl:<scope>:<bucket>:<ip>`（限流）
+  - `nexio-next:stats:install:<deviceHash>`
+  - `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>`
+  - `nexio-next:rl:<scope>:<bucket>:<ipOrHash>`（限流；stats-report 使用哈希后的 IP）
 - 不调用、不代理 `nexioschedule.icu`
 - 不实现登录/Token/`X-Nexio-Key`（可忽略该头）
-- 不实现统计、公告、赞赏、AI 模型代理
+- 不实现公告、赞赏、旧加密 AI 代理
 - 客户端接入时把 `ApiEndpoints.BASE` 改为 `https://zenithliteaura.site/Nexio-Next`，分享口令路径即 `/Nexio-Next/api/share`
 
 ---
 
-## 7. 本地自测结果（2026-12-20）
+## 8. 本地自测结果（2026-12-20）
 
 - `npm run build`（`tsc --noEmit` + Vite）通过
 - API 验收 27/27 通过（分享创建/取回/过期/404/过大/坏数据；反馈提交/查询/归属删除/roadmap；AI 脚本；未实现接口 404；405）
 - 管理端闭环实测：创建反馈 → 列表 → 改 `in_progress`（追加时间线）→ roadmap 可见 → 再改 `pending_release`（时间线 3 条）→ 其它 device 删除 403 → 本人删除 200
 - 后台会话 cookie 已验证：`/admin/api/nexio/session` 返回 `authenticated: true`；`/admin/api/nexio/feedback` 带 cookie 可读，未登录返回 401
+- 匿名统计验收：install 重复上报只计一次；同设备同日 active 只计一次；不同设备同日 active 使 dau +1；非法参数 400、超大 413、GET 405；`X-Nexio-Key` 被忽略；`/admin/api/nexio/stats` 未登录 401、登录后返回去重汇总

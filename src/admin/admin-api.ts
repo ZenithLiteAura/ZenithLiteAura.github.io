@@ -345,11 +345,16 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     return handleAdminContent(request, env)
   }
 
-  // Nexio Next 反馈管理（复用后台会话；Path=/admin）
-  if (route.startsWith('nexio/feedback')) {
+  // Nexio Next 管理端：反馈读写 + 匿名统计只读汇总（复用后台会话；Path=/admin）
+  if (route === 'nexio/stats' || route.startsWith('nexio/feedback')) {
     const { handleNexioAdmin } = await import('../nexionext/nexio-api.ts')
     if (!(await hasAdminSession(request, env))) return jsonResponse({ error: 'unauthorized' }, 401)
-    const allowed = route === 'nexio/feedback' ? ['GET', 'POST', 'DELETE'] : ['POST']
+    const allowed =
+      route === 'nexio/stats'
+        ? ['GET']
+        : route === 'nexio/feedback'
+          ? ['GET', 'POST', 'DELETE']
+          : ['POST']
     if (!allowed.includes(method)) return jsonResponse({ error: 'method_not_allowed' }, 405)
     const origin = request.headers.get('origin')
     if (method !== 'GET' && origin && origin !== new URL(request.url).origin) return jsonResponse({ error: 'forbidden' }, 403)

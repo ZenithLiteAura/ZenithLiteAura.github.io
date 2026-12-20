@@ -20,6 +20,15 @@ type FeedbackRow = {
 
 type Notify = (text: string, isError?: boolean) => void
 
+type StatsSummary = {
+  total_installs?: number
+  total_active_devices?: number
+  dau?: number
+  daily?: Array<{ date: string; active: number }>
+  platforms?: Record<string, { installs: number; active: number }>
+  versions?: Record<string, { installs: number; active: number }>
+}
+
 const NEXIO_ADMIN_API = ADMIN_API_BASE + 'nexio'
 const STATUS_ORDER = [
   'pending', 'received', 'reviewing', 'planned', 'in_progress',
@@ -51,6 +60,86 @@ function statusText(d: ReturnType<typeof dict>, status: string, type: string, fa
   }
   const key = ('admin.nexioStatus.' + status) as keyof typeof d
   return d[key] ?? fallback ?? status
+}
+
+function statsCard(d: ReturnType<typeof dict>): HTMLElement {
+  const body = h('div', { class: 'admin-stats-body' }, [
+    h('p', { class: 'admin-hint', text: d['admin.nexioStatsLoading'] }),
+  ])
+  const refresh = h('button', {
+    class: 'btn btn--ghost admin-btn',
+    type: 'button',
+    text: d['admin.nexioRefresh'],
+  })
+
+  const tile = (label: string, value: number | undefined): HTMLElement =>
+    h('div', { class: 'admin-stat' }, [
+      h('span', { class: 'admin-stat__value', text: String(value ?? 0) }),
+      h('span', { class: 'admin-stat__label admin-label', text: label }),
+    ])
+
+  const renderStats = (data: StatsSummary): void => {
+    const platforms = data.platforms ?? {}
+    const versions = Object.entries(data.versions ?? {}).slice(0, 5)
+    const rows = (items: Array<[string, { installs: number; active: number }]>): HTMLElement[] =>
+      items.map(([name, counts]) =>
+        h('div', { class: 'admin-stats-row' }, [
+          h('span', { class: 'mono', text: name }),
+          h('span', {
+            class: 'admin-stats-row__vals mono',
+            text: `${d['admin.nexioStatsInstallsShort']} ${counts.installs} · ${d['admin.nexioStatsActiveShort']} ${counts.active}`,
+          }),
+        ]),
+      )
+    const platformRows = Object.keys(platforms).length
+      ? rows(Object.entries(platforms))
+      : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]
+    const versionRows = versions.length
+      ? rows(versions)
+      : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]
+
+    body.replaceChildren(
+      h('div', { class: 'admin-stats-grid' }, [
+        tile(d['admin.nexioStatsInstalls'], data.total_installs),
+        tile(d['admin.nexioStatsActive'], data.total_active_devices),
+        tile(d['admin.nexioStatsDau'], data.dau),
+      ]),
+      h('div', { class: 'admin-stats-breakdown' }, [
+        h('div', { class: 'admin-stats-col' }, [
+          h('h3', { class: 'admin-stats-sub', text: d['admin.nexioStatsPlatforms'] }),
+          ...platformRows,
+        ]),
+        h('div', { class: 'admin-stats-col' }, [
+          h('h3', { class: 'admin-stats-sub', text: d['admin.nexioStatsVersions'] }),
+          ...versionRows,
+        ]),
+      ]),
+    )
+  }
+
+  const load = async (): Promise<void> => {
+    const result = await request(`${NEXIO_ADMIN_API}/stats`)
+    if (!result.ok) {
+      body.replaceChildren(
+        h('p', {
+          class: 'admin-hint',
+          text: `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`,
+        }),
+      )
+      return
+    }
+    renderStats((result.data ?? {}) as StatsSummary)
+  }
+  refresh.addEventListener('click', () => void load())
+  void load()
+
+  return h('section', { class: 'admin-block admin-stats-block' }, [
+    h('div', { class: 'admin-block__head' }, [
+      h('h2', { class: 'admin-block__title', text: d['admin.nexioStatsTitle'] }),
+      refresh,
+    ]),
+    body,
+  ])
 }
 
 function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
@@ -250,7 +339,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
 }
 
 export function renderNexioPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
-  return nexioSection(d, notify)
+  return h('div', { class: 'admin-nexio-wrap' }, [statsCard(d), nexioSection(d, notify)])
 }
 
 export { ADMIN_API_BASE }

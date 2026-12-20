@@ -201,4 +201,15 @@ export const zh = {
   'admin.nexioStatus.in_progressBug': '修复中',
   'admin.nexioStatus.in_progressFeature': '开发中',
 
+  'admin.nexioStatsTitle': '匿名统计',
+  'admin.nexioStatsLoading': '正在读取统计…',
+  'admin.nexioStatsInstalls': '总安装设备',
+  'admin.nexioStatsActive': '总活跃设备',
+  'admin.nexioStatsDau': '今日活跃 (DAU)',
+  'admin.nexioStatsPlatforms': '平台分布',
+  'admin.nexioStatsVersions': '版本分布（Top 5）',
+  'admin.nexioStatsInstallsShort': '安装',
+  'admin.nexioStatsActiveShort': '活跃',
+  'admin.nexioStatsEmpty': '暂无数据',
+
 } as const
