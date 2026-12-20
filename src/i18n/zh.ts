@@ -231,4 +231,8 @@ export const zh = {
   'admin.nexioNoticeCleared': '公告已清除',
   'admin.nexioNoticeEmpty': '当前没有公告',
 
+  'admin.nexioTextsTitle': '收到的文本',
+  'admin.nexioTextsHint': '客户端通过 /Nexio-Next/api/receivetext 上传的正文，带 Android 版本、设备型号和应用标识符标签。',
+  'admin.nexioTextsEmpty': '暂无上传文本',
+
 } as const

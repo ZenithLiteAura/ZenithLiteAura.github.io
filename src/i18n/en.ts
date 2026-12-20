@@ -235,4 +235,8 @@ export const en: Dict = {
   'admin.nexioNoticeCleared': 'Notice cleared',
   'admin.nexioNoticeEmpty': 'No active notice',
 
+  'admin.nexioTextsTitle': 'Received texts',
+  'admin.nexioTextsHint': 'Texts uploaded via /Nexio-Next/api/receivetext, tagged with Android version, device model and app identifier.',
+  'admin.nexioTextsEmpty': 'No uploaded texts yet',
+
 }

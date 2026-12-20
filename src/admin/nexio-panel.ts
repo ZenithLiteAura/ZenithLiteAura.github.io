@@ -39,6 +39,15 @@ type StatsSummary = {
   }
 }
 
+type UploadedText = {
+  id: string
+  android_version: string
+  device_model: string
+  app_identifier: string
+  text: string
+  created_at: string
+}
+
 const NEXIO_ADMIN_API = ADMIN_API_BASE + 'nexio'
 const STATUS_ORDER = [
   'pending', 'received', 'reviewing', 'planned', 'in_progress',
@@ -250,6 +259,62 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
   ])
 }
 
+function textsCard(d: ReturnType<typeof dict>): HTMLElement {
+  const list = h('div', { class: 'admin-nexio-list' })
+  const refresh = h('button', {
+    class: 'btn btn--ghost admin-btn',
+    type: 'button',
+    text: d['admin.nexioRefresh'],
+  })
+
+  const load = async (): Promise<void> => {
+    const result = await request(`${NEXIO_ADMIN_API}/texts?limit=50`)
+    if (!result.ok) {
+      list.replaceChildren(
+        h('p', {
+          class: 'admin-hint',
+          text: `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`,
+        }),
+      )
+      return
+    }
+    const records = (result.data as { records?: UploadedText[] } | null)?.records ?? []
+    if (!records.length) {
+      list.replaceChildren(h('p', { class: 'admin-hint', text: d['admin.nexioTextsEmpty'] }))
+      return
+    }
+    list.replaceChildren(
+      ...records.map((record) =>
+        h('article', { class: 'admin-block admin-nexio-item' }, [
+          h('div', { class: 'admin-nexio-top' }, [
+            h('div', { class: 'admin-nexio-titlewrap' }, [
+              h('strong', { text: record.app_identifier || '—' }),
+              h('span', {
+                class: 'admin-hint mono',
+                text: `${d['admin.nexioStatsAndroidVersions']} ${record.android_version || '—'} · ${d['admin.nexioStatsModels']} ${record.device_model || '—'}`,
+              }),
+            ]),
+            h('span', { class: 'admin-hint mono', text: record.created_at || '' }),
+          ]),
+          h('p', { class: 'admin-nexio-content', text: record.text }),
+        ]),
+      ),
+    )
+  }
+
+  refresh.addEventListener('click', () => void load())
+  void load()
+
+  return h('section', { class: 'admin-block admin-texts-block' }, [
+    h('div', { class: 'admin-block__head' }, [
+      h('h2', { class: 'admin-block__title', text: d['admin.nexioTextsTitle'] }),
+      refresh,
+    ]),
+    h('p', { class: 'admin-hint', text: d['admin.nexioTextsHint'] }),
+    list,
+  ])
+}
+
 function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   const list = h('div', { class: 'admin-nexio-list' })
   const reload = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioRefresh'] })
@@ -447,7 +512,12 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
 }
 
 export function renderNexioPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
-  return h('div', { class: 'admin-nexio-wrap' }, [noticeCard(d), statsCard(d), nexioSection(d, notify)])
+  return h('div', { class: 'admin-nexio-wrap' }, [
+    noticeCard(d),
+    statsCard(d),
+    textsCard(d),
+    nexioSection(d, notify),
+  ])
 }
 
 export { ADMIN_API_BASE }

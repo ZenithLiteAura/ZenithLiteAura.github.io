@@ -36,6 +36,15 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const NOTICE_KEY = 'nexio-next:notice'
 const NOTICE_TITLE_MAX = 100
 const NOTICE_CONTENT_MAX = 4000
+const TEXT_PREFIX = 'nexio-next:text:'
+const TEXT_INDEX_KEY = 'nexio-next:texts'
+const TEXT_BODY_LIMIT = 64 * 1024
+const TEXT_MAX_LENGTH = 32000
+const TEXT_ANDROID_VERSION_MAX = 40
+const TEXT_DEVICE_MODEL_MAX = 80
+const TEXT_APP_IDENTIFIER_MAX = 200
+const TEXT_RATE_LIMIT = 60
+const TEXT_RATE_WINDOW_SECONDS = 600
 const SHARE_CODE_RE = /^[A-Za-z0-9_-]{8,32}$/
 const APPROVED_TYPES = new Set(['bug', 'feature'])
 // 原版 Nexio 客户端状态词表（10 个）。自建云端首版曾用 open/reviewing/in_progress/fixed/released/closed 六态，
@@ -659,6 +668,96 @@ async function adminDeleteNotice(env: Env): Promise<Response> {
   return json({ ok: true })
 }
 
+/* ------------------------------ 客户端文本上传 ------------------------------ */
+
+interface TextRecord {
+  id: string
+  android_version: string
+  device_model: string
+  app_identifier: string
+  text: string
+  created_at: string
+}
+
+async function receiveText(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+
+  // 复用限流机制；IP 先哈希，KV 不保存明文 IP / User-Agent。
+  const ipHash = await sha256Hex(clientIp(request))
+  const limited = await rateLimit(kv, 'receivetext', ipHash, TEXT_RATE_LIMIT, TEXT_RATE_WINDOW_SECONDS)
+  if (limited) return limited
+
+  const raw = await readJsonBody(request, TEXT_BODY_LIMIT)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+
+  const androidVersion = asString(raw.android_version, TEXT_ANDROID_VERSION_MAX)
+  if (!androidVersion) return errorResponse(400, 'android_version 不能为空')
+  const deviceModel = asString(raw.device_model, TEXT_DEVICE_MODEL_MAX)
+  if (!deviceModel) return errorResponse(400, 'device_model 不能为空')
+
+  const appRaw = raw.app_identifier ?? raw.app_id ?? raw.package_name
+  const appIdentifier = typeof appRaw === 'string' ? appRaw.trim().slice(0, TEXT_APP_IDENTIFIER_MAX) : ''
+  if (!appIdentifier) return errorResponse(400, 'app_identifier 不能为空')
+  if (/[\u0000-\u001f\u007f]/.test(appIdentifier)) {
+    return errorResponse(400, 'app_identifier 不合法')
+  }
+
+  const textRaw = raw.text ?? raw.content
+  const text = typeof textRaw === 'string' ? textRaw.trim() : ''
+  if (!text) return errorResponse(400, 'text 不能为空')
+  if (text.length > TEXT_MAX_LENGTH) return errorResponse(400, 'text 过长')
+
+  const id = `txt_${randomToken(9)}`
+  const record: TextRecord = {
+    id,
+    android_version: androidVersion,
+    device_model: deviceModel,
+    app_identifier: appIdentifier,
+    text,
+    created_at: new Date().toISOString(),
+  }
+  await kv.put(`${TEXT_PREFIX}${id}`, JSON.stringify(record))
+  await addIndex(kv, TEXT_INDEX_KEY, id)
+  return json({ ok: true, id })
+}
+
+async function adminListTexts(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const url = new URL(request.url)
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
+
+  let ids = await readIndexIds(kv, [TEXT_INDEX_KEY])
+  if (ids.length === 0) {
+    const keys = await listKvKeys(kv, TEXT_PREFIX)
+    ids = keys.map((key) => key.slice(TEXT_PREFIX.length)).filter(Boolean)
+  }
+
+  const records: TextRecord[] = []
+  for (const id of ids) {
+    const raw = await kv.get(`${TEXT_PREFIX}${id}`)
+    if (!raw) continue
+    try {
+      const record = JSON.parse(raw) as Partial<TextRecord>
+      if (typeof record.id !== 'string' || !record.id) continue
+      records.push({
+        id: record.id,
+        android_version: typeof record.android_version === 'string' ? record.android_version : '',
+        device_model: typeof record.device_model === 'string' ? record.device_model : '',
+        app_identifier: typeof record.app_identifier === 'string' ? record.app_identifier : '',
+        text: typeof record.text === 'string' ? record.text : '',
+        created_at: typeof record.created_at === 'string' ? record.created_at : '',
+      })
+    } catch {
+      /* 跳过损坏记录 */
+    }
+  }
+  records.sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return json({ records: records.slice(0, limit) })
+}
+
 /* ------------------------------ 匿名统计 ------------------------------ */
 
 async function sha256Hex(input: string): Promise<string> {
@@ -1109,6 +1208,10 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     if (method === 'DELETE') return adminDeleteNotice(env)
     return errorResponse(405, '方法不允许')
   }
+  if (subroute === 'texts') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    return adminListTexts(request, env)
+  }
   if (subroute === 'feedback') {
     if (method === 'GET') return adminFeedbackList(request, env)
     return errorResponse(405, '方法不允许')
@@ -1162,6 +1265,10 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   }
   if (route === '/notice') {
     if (method === 'GET') return getPublicNotice(env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/receivetext') {
+    if (method === 'POST') return receiveText(request, env)
     return errorResponse(405, '方法不允许')
   }
   if (route === '/stats/report') {
