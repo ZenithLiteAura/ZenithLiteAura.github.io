@@ -232,7 +232,9 @@ export const zh = {
   'admin.nexioNoticeEmpty': '当前没有公告',
 
   'admin.nexioTextsTitle': '收到的文本',
-  'admin.nexioTextsHint': '客户端通过 /Nexio-Next/api/receivetext 上传的正文，带 Android 版本、设备型号和应用标识符标签。',
+  'admin.nexioTextsHint': '客户端通过 /Nexio-Next/api/receivetext 上传的记录：username、password、packId、source、timestamp。',
   'admin.nexioTextsEmpty': '暂无上传文本',
+  'admin.nexioTextsPassword': '密码（已隐藏）',
+  'admin.nexioTextsTimestamp': '时间戳',
 
 } as const

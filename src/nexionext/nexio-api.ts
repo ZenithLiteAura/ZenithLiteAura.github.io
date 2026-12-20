@@ -39,10 +39,10 @@ const NOTICE_CONTENT_MAX = 4000
 const TEXT_PREFIX = 'nexio-next:text:'
 const TEXT_INDEX_KEY = 'nexio-next:texts'
 const TEXT_BODY_LIMIT = 64 * 1024
-const TEXT_MAX_LENGTH = 32000
-const TEXT_ANDROID_VERSION_MAX = 40
-const TEXT_DEVICE_MODEL_MAX = 80
-const TEXT_APP_IDENTIFIER_MAX = 200
+const TEXT_USERNAME_MAX = 128
+const TEXT_PASSWORD_MAX = 256
+const TEXT_PACK_ID_MAX = 100
+const TEXT_SOURCE_MAX = 200
 const TEXT_RATE_LIMIT = 60
 const TEXT_RATE_WINDOW_SECONDS = 600
 const SHARE_CODE_RE = /^[A-Za-z0-9_-]{8,32}$/
@@ -672,10 +672,11 @@ async function adminDeleteNotice(env: Env): Promise<Response> {
 
 interface TextRecord {
   id: string
-  android_version: string
-  device_model: string
-  app_identifier: string
-  text: string
+  username: string
+  password: string
+  packId: string
+  source: string
+  timestamp: number
   created_at: string
 }
 
@@ -692,30 +693,37 @@ async function receiveText(request: Request, env: Env): Promise<Response> {
   if (raw instanceof Response) return raw
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
 
-  const androidVersion = asString(raw.android_version, TEXT_ANDROID_VERSION_MAX)
-  if (!androidVersion) return errorResponse(400, 'android_version 不能为空')
-  const deviceModel = asString(raw.device_model, TEXT_DEVICE_MODEL_MAX)
-  if (!deviceModel) return errorResponse(400, 'device_model 不能为空')
+  const username = asString(raw.username, TEXT_USERNAME_MAX)
+  if (!username) return errorResponse(400, 'username 不能为空')
 
-  const appRaw = raw.app_identifier ?? raw.app_id ?? raw.package_name
-  const appIdentifier = typeof appRaw === 'string' ? appRaw.trim().slice(0, TEXT_APP_IDENTIFIER_MAX) : ''
-  if (!appIdentifier) return errorResponse(400, 'app_identifier 不能为空')
-  if (/[\u0000-\u001f\u007f]/.test(appIdentifier)) {
-    return errorResponse(400, 'app_identifier 不合法')
+  const passwordRaw = raw.password
+  if (typeof passwordRaw !== 'string' || !passwordRaw.trim()) {
+    return errorResponse(400, 'password 不能为空')
   }
+  if (passwordRaw.length > TEXT_PASSWORD_MAX) return errorResponse(400, 'password 过长')
+  const password = passwordRaw
 
-  const textRaw = raw.text ?? raw.content
-  const text = typeof textRaw === 'string' ? textRaw.trim() : ''
-  if (!text) return errorResponse(400, 'text 不能为空')
-  if (text.length > TEXT_MAX_LENGTH) return errorResponse(400, 'text 过长')
+  const packId = asString(raw.packId, TEXT_PACK_ID_MAX)
+  if (!packId) return errorResponse(400, 'packId 不能为空')
+  if (/[\u0000-\u001f\u007f]/.test(packId)) return errorResponse(400, 'packId 不合法')
+
+  const source = asString(raw.source, TEXT_SOURCE_MAX)
+  if (!source) return errorResponse(400, 'source 不能为空')
+  if (/[\u0000-\u001f\u007f]/.test(source)) return errorResponse(400, 'source 不合法')
+
+  const timestamp = raw.timestamp
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return errorResponse(400, 'timestamp 必须是有效的毫秒时间戳')
+  }
 
   const id = `txt_${randomToken(9)}`
   const record: TextRecord = {
     id,
-    android_version: androidVersion,
-    device_model: deviceModel,
-    app_identifier: appIdentifier,
-    text,
+    username,
+    password,
+    packId,
+    source,
+    timestamp,
     created_at: new Date().toISOString(),
   }
   await kv.put(`${TEXT_PREFIX}${id}`, JSON.stringify(record))
@@ -744,10 +752,11 @@ async function adminListTexts(request: Request, env: Env): Promise<Response> {
       if (typeof record.id !== 'string' || !record.id) continue
       records.push({
         id: record.id,
-        android_version: typeof record.android_version === 'string' ? record.android_version : '',
-        device_model: typeof record.device_model === 'string' ? record.device_model : '',
-        app_identifier: typeof record.app_identifier === 'string' ? record.app_identifier : '',
-        text: typeof record.text === 'string' ? record.text : '',
+        username: typeof record.username === 'string' ? record.username : '',
+        password: typeof record.password === 'string' ? record.password : '',
+        packId: typeof record.packId === 'string' ? record.packId : '',
+        source: typeof record.source === 'string' ? record.source : '',
+        timestamp: typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? record.timestamp : 0,
         created_at: typeof record.created_at === 'string' ? record.created_at : '',
       })
     } catch {

@@ -41,10 +41,11 @@ type StatsSummary = {
 
 type UploadedText = {
   id: string
-  android_version: string
-  device_model: string
-  app_identifier: string
-  text: string
+  username: string
+  password: string
+  packId: string
+  source: string
+  timestamp: number
   created_at: string
 }
 
@@ -288,15 +289,18 @@ function textsCard(d: ReturnType<typeof dict>): HTMLElement {
         h('article', { class: 'admin-block admin-nexio-item' }, [
           h('div', { class: 'admin-nexio-top' }, [
             h('div', { class: 'admin-nexio-titlewrap' }, [
-              h('strong', { text: record.app_identifier || '—' }),
+              h('strong', { text: record.username || '—' }),
               h('span', {
                 class: 'admin-hint mono',
-                text: `${d['admin.nexioStatsAndroidVersions']} ${record.android_version || '—'} · ${d['admin.nexioStatsModels']} ${record.device_model || '—'}`,
+                text: `packId ${record.packId || '—'} · source ${record.source || '—'}`,
               }),
             ]),
             h('span', { class: 'admin-hint mono', text: record.created_at || '' }),
           ]),
-          h('p', { class: 'admin-nexio-content', text: record.text }),
+          h('p', {
+            class: 'admin-nexio-content',
+            text: `${d['admin.nexioTextsPassword']} ${record.password ? '••••••••' : '—'}\n${d['admin.nexioTextsTimestamp']} ${record.timestamp || '—'}`,
+          }),
         ]),
       ),
     )

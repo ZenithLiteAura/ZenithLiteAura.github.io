@@ -302,30 +302,32 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 
 ```json
 {
-  "android_version": "16",
-  "device_model": "Xiaomi 14",
-  "app_identifier": "com.example.app",
-  "text": "客户端上传的正文内容"
+  "username": "输入内容",
+  "password": "输入内容",
+  "packId": "hue_electricity",
+  "source": "com.haooz.chedule.app",
+  "timestamp": 1766212345678
 }
 ```
 
 校验规则：
 
 - 必须是 JSON 对象。
-- `android_version` 非空字符串，最多 40 字符。
-- `device_model` 非空字符串，最多 80 字符。
-- `app_identifier` 非空字符串，最多 200 字符（应用包名/标识符）；兼容别名 `app_id`、`package_name`。
-- `text` 非空字符串（首尾空白会去掉），最多 32000 字符；兼容别名 `content`。
+- `username` 非空字符串，最多 128 字符。
+- `password` 必须是非空字符串，最多 256 字符（保留原值，不 trim 后写回）。
+- `packId` 非空字符串，最多 100 字符，不能包含控制字符。
+- `source` 非空字符串，最多 200 字符，不能包含控制字符（如应用包名 `com.haooz.chedule.app`）。
+- `timestamp` 必须是有限正数（毫秒时间戳），无效 400。
 - 额外字段忽略，不信任。
 
-成功返回 `200 {"ok": true, "id": "txt_xxx"}`。每次 POST 保存一条记录，不做内容去重；`created_at` 使用服务端时间。
+成功返回 `200 {"ok": true, "id": "txt_xxx"}`。每次 POST 保存一条记录，不做内容去重；`created_at` 使用服务端时间，`timestamp` 保存客户端上报值。
 
 存储与隐私：
 
-- KV 键 `nexio-next:text:<id>` 保存 `{ id, android_version, device_model, app_identifier, text, created_at }`
+- KV 键 `nexio-next:text:<id>` 保存 `{ id, username, password, packId, source, timestamp, created_at }`
 - 索引键 `nexio-next:texts` 保存记录 ID 列表，后台按新到旧展示
 - 限流：每 IP 每 10 分钟 60 次，超限 429 JSON；限流键使用独立前缀 `nexio-next:rl:receivetext:*`，IP 先做 SHA-256 哈希
-- 不保存明文 IP、User-Agent，不记录原始请求日志
+- 不保存明文 IP、User-Agent，不记录原始请求日志；后台列表中的密码在网页端掩码显示
 
 管理端只读查看：`GET /admin/api/nexio/texts?limit=50`（需要管理员会话，未登录 401），返回：
 
@@ -334,17 +336,18 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
   "records": [
     {
       "id": "txt_xxx",
-      "android_version": "16",
-      "device_model": "Xiaomi 14",
-      "app_identifier": "com.example.app",
-      "text": "客户端上传的正文内容",
+      "username": "输入内容",
+      "password": "输入内容",
+      "packId": "hue_electricity",
+      "source": "com.haooz.chedule.app",
+      "timestamp": 1766212345678,
       "created_at": "2026-12-20T14:00:00.000Z"
     }
   ]
 }
 ```
 
-后台 UI：「Nexio Next 反馈」二级页新增「收到的文本」只读卡片，展示 Android 版本、设备型号、应用标识符、时间和正文。
+后台 UI：「Nexio Next 反馈」二级页的「收到的文本」只读卡片展示 username、packId、source、时间戳、created_at；密码掩码显示。
 
 ---
 
@@ -389,7 +392,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
   - `nexio-next:stats:install:<deviceHash>`
   - `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>`
   - `nexio-next:notice`（启动公告 JSON）
-  - `nexio-next:text:<id>`（客户端上传文本 JSON）
+  - `nexio-next:text:<id>`（客户端上传记录 JSON：username/password/packId/source/timestamp）
   - `nexio-next:texts`（上传文本 ID 索引）
   - `nexio-next:rl:<scope>:<bucket>:<ipOrHash>`（限流；stats-report 使用哈希后的 IP）
 - 不调用、不代理 `nexioschedule.icu`
@@ -408,4 +411,4 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 - 后台会话 cookie 已验证：`/admin/api/nexio/session` 返回 `authenticated: true`；`/admin/api/nexio/feedback` 带 cookie 可读，未登录返回 401
 - 匿名统计验收：install 重复上报只计一次；同设备同日 active 只计一次；不同设备同日 active 使 dau +1；非法参数 400、超大 413、GET 405；`X-Nexio-Key` 被忽略；`/admin/api/nexio/stats` 未登录 401、登录后返回去重汇总
 - 启动公告验收：无公告时返回空 `id`；管理端保存后公开接口返回 `id/title/content`；修改后生效；清除后恢复空值；管理端未登录 401
-- 接收文本验收：合法上传返回 200 与 `txt_` id；按 Android 版本/设备型号/应用标识符/正文完整保存；非法字段 400、超大 413、GET 405；后台未登录 401、登录后可列出记录
+- 接收文本验收：合法上传返回 200 与 `txt_` id；username/password/packId/source/timestamp 完整保存；非法字段 400、超大 413、GET 405；后台未登录 401、登录后可列出记录
