@@ -23,13 +23,15 @@
 | 公开开发进度 | `GET` | `/Nexio-Next/api/feedback/roadmap` |
 | AI 教务脚本上传（P2） | `POST` | `/Nexio-Next/api/ai/edu-scripts` |
 | 匿名统计上报 | `POST` | `/Nexio-Next/api/stats/report` |
+| 启动公告 | `GET` | `/Nexio-Next/api/notice` |
 | 管理端：列出反馈 | `GET` | `/admin/api/nexio/feedback?kind=fb` |
 | 管理端：更新状态/公开 | `POST` | `/admin/api/nexio/feedback/update` |
 | 管理端：删除反馈 | `POST` | `/admin/api/nexio/feedback/delete` |
 | 管理端：匿名统计汇总（只读） | `GET` | `/admin/api/nexio/stats` |
+| 管理端：公告读取/保存/清除 | `GET` / `POST` / `DELETE` | `/admin/api/nexio/notice` |
 | 管理端：会话检查 | `GET` | `/admin/api/nexio/session` |
 
-明确不实现：启动公告 `/notice`、赞赏 `/appreciations*`、旧加密 AI `/ai`、`/ai/public-key`。访问会返回 404 JSON。
+明确不实现：赞赏 `/appreciations*`、旧加密 AI `/ai`、`/ai/public-key`。访问会返回 404 JSON。
 
 ---
 
@@ -260,7 +262,35 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 
 ---
 
-## 6. 管理端
+## 6. 启动公告
+
+`GET /Nexio-Next/api/notice`（公开，无需登录）
+
+有公告时返回：
+
+```json
+{ "id": "notice-xxxx", "title": "公告标题", "content": "公告正文" }
+```
+
+没有公告时返回 200 和空值：
+
+```json
+{ "id": "", "title": "", "content": "" }
+```
+
+客户端 `NoticeFetcher` 只有 `id` 非空才展示公告；其本地按 `id` 记录已读，所以修改公告 ID 会让已读用户重新看到公告。非 GET 方法返回 `405 {"error":"方法不允许"}`。
+
+管理端（需要现有管理员会话）：
+
+- `GET /admin/api/nexio/notice` → `{ "notice": { "id", "title", "content", "updated_at" } | null }`
+- `POST /admin/api/nexio/notice` 保存公告，请求体 `{ "id": "可选", "title": "标题", "content": "正文" }`；`id` 留空会自动生成新 ID
+- `DELETE /admin/api/nexio/notice` 清除公告
+
+后台 UI：「Nexio Next 反馈」二级页顶部有「启动公告」卡片，可编辑 ID、标题、正文，保存或清除。
+
+---
+
+## 7. 管理端
 
 复用 `/admin` 的登录会话（HttpOnly cookie，Path=/admin）。
 
@@ -292,7 +322,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 
 ---
 
-## 7. 存储与兼容性
+## 8. 存储与兼容性
 
 - 全部数据存在 `ADMIN_KV`，键前缀 `nexio-next:`：
   - `nexio-next:share:<code>`（TTL 1800s）
@@ -300,18 +330,21 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
   - `nexio-next:edu:<id>`
   - `nexio-next:stats:install:<deviceHash>`
   - `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>`
+  - `nexio-next:notice`（启动公告 JSON）
   - `nexio-next:rl:<scope>:<bucket>:<ipOrHash>`（限流；stats-report 使用哈希后的 IP）
 - 不调用、不代理 `nexioschedule.icu`
 - 不实现登录/Token/`X-Nexio-Key`（可忽略该头）
-- 不实现公告、赞赏、旧加密 AI 代理
+- 不实现赞赏、旧加密 AI 代理
 - 客户端接入时把 `ApiEndpoints.BASE` 改为 `https://zenithliteaura.site/Nexio-Next`，分享口令路径即 `/Nexio-Next/api/share`
+- 公告路径为 `/Nexio-Next/api/notice`；客户端需将 `ApiEndpoints.NOTICE` 指向 `${BASE}/api/notice`（当前客户端代码仍保留禁用占位时，App 不会请求新公告）
 
 ---
 
-## 8. 本地自测结果（2026-12-20）
+## 9. 本地自测结果（2026-12-20）
 
 - `npm run build`（`tsc --noEmit` + Vite）通过
 - API 验收 27/27 通过（分享创建/取回/过期/404/过大/坏数据；反馈提交/查询/归属删除/roadmap；AI 脚本；未实现接口 404；405）
 - 管理端闭环实测：创建反馈 → 列表 → 改 `in_progress`（追加时间线）→ roadmap 可见 → 再改 `pending_release`（时间线 3 条）→ 其它 device 删除 403 → 本人删除 200
 - 后台会话 cookie 已验证：`/admin/api/nexio/session` 返回 `authenticated: true`；`/admin/api/nexio/feedback` 带 cookie 可读，未登录返回 401
 - 匿名统计验收：install 重复上报只计一次；同设备同日 active 只计一次；不同设备同日 active 使 dau +1；非法参数 400、超大 413、GET 405；`X-Nexio-Key` 被忽略；`/admin/api/nexio/stats` 未登录 401、登录后返回去重汇总
+- 启动公告验收：无公告时返回空 `id`；管理端保存后公开接口返回 `id/title/content`；修改后生效；清除后恢复空值；管理端未登录 401

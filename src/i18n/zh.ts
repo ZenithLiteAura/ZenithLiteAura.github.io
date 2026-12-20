@@ -220,4 +220,15 @@ export const zh = {
   'admin.nexioStatsManufacturers': '厂商',
   'admin.nexioStatsSdk': 'SDK 级别',
 
+  'admin.nexioNoticeTitle': '启动公告',
+  'admin.nexioNoticeHint': 'App 启动时会请求 /Nexio-Next/api/notice。修改 ID 可让已读用户重新看到公告；清除后不再显示。',
+  'admin.nexioNoticeId': '公告 ID（留空自动生成）',
+  'admin.nexioNoticeTitleField': '公告标题',
+  'admin.nexioNoticeContent': '公告正文',
+  'admin.nexioNoticeSave': '保存公告',
+  'admin.nexioNoticeClear': '清除公告',
+  'admin.nexioNoticeSaved': '公告已保存',
+  'admin.nexioNoticeCleared': '公告已清除',
+  'admin.nexioNoticeEmpty': '当前没有公告',
+
 } as const

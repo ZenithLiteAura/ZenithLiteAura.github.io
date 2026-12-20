@@ -6,8 +6,8 @@ import type { KvStore, ServerEnv } from '../server-shared.ts'
  * 直接复用站点的 ADMIN_KV；键空间全部以 `nexio-next:` 开头，
  * 不会碰到站点内容覆盖（content:*）和验证码/统计键。
  *
- * 范围：课表分享口令、应用内反馈/开发进度、匿名统计、AI 教务脚本上传、管理端读写。
- * 不实现启动公告、赞赏名单、旧版加密 AI 代理，也不代理原服务器。
+ * 范围：课表分享口令、应用内反馈/开发进度、启动公告、匿名统计、AI 教务脚本上传、管理端读写。
+ * 不实现赞赏名单、旧版加密 AI 代理，也不代理原服务器。
  */
 
 export const NEXIO_BASE = '/Nexio-Next'
@@ -33,6 +33,9 @@ const STATS_RATE_LIMIT = 120
 const STATS_RATE_WINDOW_SECONDS = 600
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
+const NOTICE_KEY = 'nexio-next:notice'
+const NOTICE_TITLE_MAX = 100
+const NOTICE_CONTENT_MAX = 4000
 const SHARE_CODE_RE = /^[A-Za-z0-9_-]{8,32}$/
 const APPROVED_TYPES = new Set(['bug', 'feature'])
 // 原版 Nexio 客户端状态词表（10 个）。自建云端首版曾用 open/reviewing/in_progress/fixed/released/closed 六态，
@@ -585,6 +588,77 @@ async function uploadEduScript(request: Request, env: Env): Promise<Response> {
   return json({ id }, 201)
 }
 
+/* ------------------------------ 启动公告 ------------------------------ */
+
+interface NoticeRecord {
+  id: string
+  title: string
+  content: string
+  updated_at: string
+}
+
+async function getPublicNotice(env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await kv.get(NOTICE_KEY)
+  if (!raw) return json({ id: '', title: '', content: '' })
+  try {
+    const record = JSON.parse(raw) as Partial<NoticeRecord>
+    const id = asString(record.id, 80)
+    if (!id) return json({ id: '', title: '', content: '' })
+    return json({
+      id,
+      title: asString(record.title, NOTICE_TITLE_MAX),
+      content: typeof record.content === 'string' ? record.content.slice(0, NOTICE_CONTENT_MAX) : '',
+    })
+  } catch {
+    return json({ id: '', title: '', content: '' })
+  }
+}
+
+async function adminGetNotice(env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await kv.get(NOTICE_KEY)
+  if (!raw) return json({ notice: null })
+  try {
+    const record = JSON.parse(raw) as Partial<NoticeRecord>
+    return json({
+      notice: {
+        id: asString(record.id, 80),
+        title: asString(record.title, NOTICE_TITLE_MAX),
+        content: typeof record.content === 'string' ? record.content.slice(0, NOTICE_CONTENT_MAX) : '',
+        updated_at: asString(record.updated_at, 40),
+      },
+    })
+  } catch {
+    return json({ notice: null })
+  }
+}
+
+async function adminSaveNotice(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 64 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const title = asString(raw.title, NOTICE_TITLE_MAX)
+  const content = typeof raw.content === 'string' ? raw.content.trim().slice(0, NOTICE_CONTENT_MAX) : ''
+  if (!title) return errorResponse(400, '请填写公告标题')
+  if (!content) return errorResponse(400, '请填写公告内容')
+  const id = asString(raw.id, 80) || `notice-${randomToken(6)}`
+  const record: NoticeRecord = { id, title, content, updated_at: new Date().toISOString() }
+  await kv.put(NOTICE_KEY, JSON.stringify(record))
+  return json({ ok: true, notice: record })
+}
+
+async function adminDeleteNotice(env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  await kv.delete(NOTICE_KEY)
+  return json({ ok: true })
+}
+
 /* ------------------------------ 匿名统计 ------------------------------ */
 
 async function sha256Hex(input: string): Promise<string> {
@@ -1029,6 +1103,12 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     if (method !== 'GET') return errorResponse(405, '方法不允许')
     return buildStatsSummary(env)
   }
+  if (subroute === 'notice') {
+    if (method === 'GET') return adminGetNotice(env)
+    if (method === 'POST') return adminSaveNotice(request, env)
+    if (method === 'DELETE') return adminDeleteNotice(env)
+    return errorResponse(405, '方法不允许')
+  }
   if (subroute === 'feedback') {
     if (method === 'GET') return adminFeedbackList(request, env)
     return errorResponse(405, '方法不允许')
@@ -1080,6 +1160,10 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
     if (method === 'GET') return roadmapFeedback(request, env)
     return errorResponse(405, '方法不允许')
   }
+  if (route === '/notice') {
+    if (method === 'GET') return getPublicNotice(env)
+    return errorResponse(405, '方法不允许')
+  }
   if (route === '/stats/report') {
     if (method === 'POST') return reportStats(request, env)
     return errorResponse(405, '方法不允许')
@@ -1089,9 +1173,8 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
     return errorResponse(405, '方法不允许')
   }
 
-  // 明确不提供的旧接口：公告 / 赞赏 / 旧 AI 代理
+  // 明确不提供的旧接口：赞赏 / 旧 AI 代理
   if (
-    route === '/notice' ||
     route === '/appreciations' ||
     route === '/appreciations/top' ||
     route === '/ai' ||

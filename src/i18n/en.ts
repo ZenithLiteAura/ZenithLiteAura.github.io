@@ -224,4 +224,15 @@ export const en: Dict = {
   'admin.nexioStatsManufacturers': 'Manufacturer',
   'admin.nexioStatsSdk': 'SDK level',
 
+  'admin.nexioNoticeTitle': 'Launch notice',
+  'admin.nexioNoticeHint': 'The app requests /Nexio-Next/api/notice on launch. Change the ID to show it again to users who already read it; clear it to stop showing.',
+  'admin.nexioNoticeId': 'Notice ID (blank = auto-generate)',
+  'admin.nexioNoticeTitleField': 'Notice title',
+  'admin.nexioNoticeContent': 'Notice body',
+  'admin.nexioNoticeSave': 'Save notice',
+  'admin.nexioNoticeClear': 'Clear notice',
+  'admin.nexioNoticeSaved': 'Notice saved',
+  'admin.nexioNoticeCleared': 'Notice cleared',
+  'admin.nexioNoticeEmpty': 'No active notice',
+
 }

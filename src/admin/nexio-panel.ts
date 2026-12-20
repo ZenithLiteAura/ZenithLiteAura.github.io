@@ -72,6 +72,101 @@ function statusText(d: ReturnType<typeof dict>, status: string, type: string, fa
   return d[key] ?? fallback ?? status
 }
 
+function noticeCard(d: ReturnType<typeof dict>): HTMLElement {
+  const idInput = h('input', {
+    class: 'admin-input',
+    type: 'text',
+    placeholder: d['admin.nexioNoticeId'],
+    spellcheck: 'false',
+  })
+  const titleInput = h('input', {
+    class: 'admin-input',
+    type: 'text',
+    placeholder: d['admin.nexioNoticeTitleField'],
+  })
+  const contentInput = h('textarea', {
+    class: 'admin-textarea',
+    rows: '4',
+    placeholder: d['admin.nexioNoticeContent'],
+  })
+  const status = h('p', { class: 'admin-status', role: 'status' })
+  const save = h('button', {
+    class: 'btn btn--primary admin-btn',
+    type: 'button',
+    text: d['admin.nexioNoticeSave'],
+  })
+  const clear = h('button', {
+    class: 'btn btn--ghost admin-btn',
+    type: 'button',
+    text: d['admin.nexioNoticeClear'],
+  })
+
+  const load = async (): Promise<void> => {
+    const result = await request(`${NEXIO_ADMIN_API}/notice`)
+    if (!result.ok) {
+      status.textContent = `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`
+      return
+    }
+    const notice = (result.data as { notice?: { id?: string; title?: string; content?: string } | null } | null)?.notice
+    idInput.value = notice?.id ?? ''
+    titleInput.value = notice?.title ?? ''
+    contentInput.value = notice?.content ?? ''
+    status.textContent = notice?.id ? '' : d['admin.nexioNoticeEmpty']
+  }
+
+  save.addEventListener('click', () => {
+    void (async () => {
+      save.setAttribute('disabled', '')
+      status.textContent = d['admin.saving']
+      const result = await request(`${NEXIO_ADMIN_API}/notice`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: idInput.value.trim(),
+          title: titleInput.value.trim(),
+          content: contentInput.value.trim(),
+        }),
+      })
+      if (result.ok) {
+        const notice = (result.data as { notice?: { id?: string } } | null)?.notice
+        if (notice?.id) idInput.value = notice.id
+        status.textContent = d['admin.nexioNoticeSaved']
+      } else {
+        status.textContent = `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`
+      }
+      save.removeAttribute('disabled')
+    })()
+  })
+
+  clear.addEventListener('click', () => {
+    void (async () => {
+      const result = await request(`${NEXIO_ADMIN_API}/notice`, { method: 'DELETE' })
+      if (result.ok) {
+        idInput.value = ''
+        titleInput.value = ''
+        contentInput.value = ''
+        status.textContent = d['admin.nexioNoticeCleared']
+      } else {
+        status.textContent = `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`
+      }
+    })()
+  })
+
+  void load()
+
+  return h('section', { class: 'admin-block admin-notice-block' }, [
+    h('h2', { class: 'admin-block__title', text: d['admin.nexioNoticeTitle'] }),
+    h('p', { class: 'admin-hint', text: d['admin.nexioNoticeHint'] }),
+    h('div', { class: 'admin-grid' }, [
+      field(d['admin.nexioNoticeId'], idInput),
+      field(d['admin.nexioNoticeTitleField'], titleInput),
+      field(d['admin.nexioNoticeContent'], contentInput),
+    ]),
+    h('div', { class: 'admin-actions' }, [save, clear]),
+    status,
+  ])
+}
+
 function statsCard(d: ReturnType<typeof dict>): HTMLElement {
   const body = h('div', { class: 'admin-stats-body' }, [
     h('p', { class: 'admin-hint', text: d['admin.nexioStatsLoading'] }),
@@ -352,7 +447,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
 }
 
 export function renderNexioPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
-  return h('div', { class: 'admin-nexio-wrap' }, [statsCard(d), nexioSection(d, notify)])
+  return h('div', { class: 'admin-nexio-wrap' }, [noticeCard(d), statsCard(d), nexioSection(d, notify)])
 }
 
 export { ADMIN_API_BASE }
