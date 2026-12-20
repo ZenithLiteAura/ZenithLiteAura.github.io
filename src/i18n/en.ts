@@ -163,6 +163,7 @@ export const en: Dict = {
   'admin.sectionNexio': 'Nexio Next feedback',
   'admin.nexioHint': 'Manage feedback for /Nexio-Next/: change status, add timeline notes and versions. Tick public to show it in the roadmap.',
   'admin.nexioEmpty': 'No feedback yet',
+  'admin.nexioRefresh': 'Refresh',
   'admin.nexioToRoadmap': 'Show in roadmap',
   'admin.nexioSummary': 'Summary (public)',
   'admin.nexioVersion': 'Version',

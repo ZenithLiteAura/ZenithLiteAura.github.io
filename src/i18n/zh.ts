@@ -159,6 +159,7 @@ export const zh = {
   'admin.sectionNexio': 'Nexio Next 反馈',
   'admin.nexioHint': '管理 /Nexio-Next/ 的反馈：改状态、写时间线备注和版本；勾选「公开」后会出现在开发进度里。',
   'admin.nexioEmpty': '暂无反馈',
+  'admin.nexioRefresh': '刷新',
   'admin.nexioToRoadmap': '公开到开发进度',
   'admin.nexioSummary': '摘要（公开）',
   'admin.nexioVersion': '版本',

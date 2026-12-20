@@ -41,7 +41,7 @@ async function request(path: string, init?: RequestInit): Promise<{ ok: boolean;
 
 function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   const list = h('div', { class: 'admin-nexio-list' })
-  const reload = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.save'] })
+  const reload = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioRefresh'] })
 
   const renderRows = (records: FeedbackRow[]): void => {
     if (!records.length) {
@@ -147,6 +147,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   }
 
   reload.addEventListener('click', () => void load())
+  void load()
 
   return h('section', { class: 'admin-block' }, [
     h('h2', { class: 'admin-block__title', text: d['admin.sectionNexio'] }),
