@@ -8,7 +8,6 @@ import './admin.css'
 import 'cap-widget'
 
 import { ADMIN_API_BASE } from './admin-shared'
-import { loadContentOverrides } from '../content/overrides'
 import { h } from '../dom'
 import { dict } from '../i18n'
 import { segmented } from '../sections/shared'
@@ -16,14 +15,13 @@ import { setLang, applyTheme, state, subscribe } from '../store'
 import type { Lang } from '../types'
 import { renderLogin } from './login'
 import { renderPanel, resetPanelCache, setPanelRerender } from './panel'
+import { renderNexioPanel } from './nexio-panel'
 
 const LANGS: Lang[] = ['zh', 'en']
 const LANG_LABELS: Record<Lang, string> = { zh: '中', en: 'EN' }
-
-/**
- * 后台页面：先问一次会话（GET /admin/api/session），再决定显示登录表单还是管理面板。
- * GitHub Pages 上没有后端，会话请求会失败 → 显示「需要后端」的提示。
- */
+type AdminView = 'home' | 'links' | 'nexio'
+let view: AdminView = 'home'
+let panelRenderVersion = 0
 
 interface SessionState {
   status: 'checking' | 'ready' | 'no-backend'
@@ -41,13 +39,8 @@ let session: SessionState = {
   missing: [],
 }
 
-function requireRoot(): HTMLElement {
-  const element = document.getElementById('app')
-  if (!element) throw new Error('缺少 #app 容器')
-  return element
-}
-
-const root = requireRoot()
+const root = document.getElementById('app') ?? document.body.appendChild(document.createElement('div'))
+root.id = 'app'
 
 function formatExpiry(ms: number): string {
   return new Intl.DateTimeFormat(state.lang === 'zh' ? 'zh-CN' : 'en-US', {
@@ -56,7 +49,6 @@ function formatExpiry(ms: number): string {
   }).format(new Date(ms))
 }
 
-/** 语言切换：复用它和主站同一套 segmented 样式，切完 setLang 会触发整页重渲染。 */
 function langSwitch(): HTMLElement {
   const d = dict(state.lang)
   const control = segmented({
@@ -86,37 +78,108 @@ function shell(title: string, content: HTMLElement): HTMLElement {
   ])
 }
 
+function setView(next: AdminView): void {
+  view = next
+  if (next === 'links') resetPanelCache()
+  try {
+    const url = next === 'home' ? location.pathname : location.pathname + '#' + next
+    if (location.hash !== (next === 'home' ? '' : '#' + next)) history.pushState({ view: next }, '', url)
+  } catch { /* ignore */ }
+  render()
+}
+
+function backToHome(): void {
+  setView('home')
+}
+
+function navLink(d: ReturnType<typeof dict>, label: string, target: AdminView, desc: string, active: boolean): HTMLElement {
+  const card = h('button', {
+    class: 'admin-nav-card' + (active ? ' is-active' : ''),
+    type: 'button',
+    'aria-current': active ? 'page' : 'false',
+  }, [
+    h('span', { class: 'admin-nav-card__kicker mono', text: active ? d['admin.navCurrent'] : d['admin.navOpen'] }),
+    h('strong', { class: 'admin-nav-card__title', text: label }),
+    h('span', { class: 'admin-nav-card__desc', text: desc }),
+    h('span', { class: 'admin-nav-card__arrow', text: '→' }),
+  ])
+  card.addEventListener('click', () => setView(target))
+  return card
+}
+
+function adminTopbar(d: ReturnType<typeof dict>, title: string, showBack: boolean): HTMLElement {
+  const back = showBack
+    ? h('button', { type: 'button', class: 'btn btn--ghost admin-btn', text: d['admin.navBack'] })
+    : null
+  if (back) back.addEventListener('click', backToHome)
+  const children: (Node | string)[] = []
+  if (back) children.push(h('div', { class: 'admin-head__back' }, [back]))
+  children.push(h('div', {}, [
+    h('h1', { class: 'admin-title', text: title }),
+    h('p', { class: 'admin-sub', text: d['admin.navSubtitle'] }),
+  ]))
+  return h('div', { class: 'admin-head admin-head--nav' }, [
+    h('div', { class: 'admin-head__title' }, children),
+    h('div', { class: 'admin-head__actions' }, [langSwitch()]),
+  ])
+}
+
+function signOutButton(d: ReturnType<typeof dict>): HTMLElement {
+  const button = h('button', { type: 'button', class: 'btn btn--ghost admin-btn', text: d['admin.signOut'] })
+  button.addEventListener('click', () => void signOutRequest())
+  return button
+}
+
+function viewSiteButton(_d: ReturnType<typeof dict>, href: string, text: string): HTMLElement {
+  return h('a', {
+    class: 'btn btn--ghost admin-btn',
+    href,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    text,
+  })
+}
+
 function panelShell(): HTMLElement {
   const d = dict(state.lang)
   const expires = session.expiresAt ? formatExpiry(session.expiresAt) : '—'
 
-  const signOut = h('button', {
-    type: 'button',
-    class: 'btn btn--ghost admin-btn',
-    text: d['admin.signOut'],
-  })
-  signOut.addEventListener('click', () => {
-    void signOutRequest()
-  })
+  const homeCards = h('div', { class: 'admin-nav-grid' }, [
+    navLink(d, d['admin.navLinks'], 'links', d['admin.navLinksDesc'], view === 'links'),
+    navLink(d, d['admin.navNexio'], 'nexio', d['admin.navNexioDesc'], view === 'nexio'),
+  ])
 
-  const viewSite = h('a', {
-    class: 'btn btn--ghost admin-btn',
-    href: '/',
-    target: '_blank',
-    rel: 'noopener noreferrer',
-    text: d['admin.viewSite'],
-  })
+  if (view === 'home') {
+    return h('main', { class: 'admin-shell admin-shell--panel' }, [
+      adminTopbar(d, d['admin.panelTitle'], false),
+      h('div', { class: 'admin-session-row' }, [
+        h('p', { class: 'admin-sub', text: `${d['admin.sessionExpires']}：${expires}` }),
+        h('div', { class: 'admin-head__actions' }, [viewSiteButton(d, '/', d['admin.viewSite']), signOutButton(d)]),
+      ]),
+      h('section', { class: 'admin-nav-section' }, [
+        h('p', { class: 'admin-hint', text: d['admin.navHint'] }),
+        homeCards,
+      ]),
+    ])
+  }
+
+  const title = view === 'links' ? d['admin.navLinks'] : d['admin.navNexio']
+  let body: HTMLElement
+  if (view === 'links') {
+    panelRenderVersion += 1
+    body = renderPanel()
+  } else {
+    const flash = h('p', { class: 'admin-status admin-flash', role: 'status' })
+    const notify = (text: string, isError = false): void => {
+      flash.textContent = text
+      flash.setAttribute('data-kind', isError ? 'error' : 'info')
+    }
+    body = h('div', { class: 'admin-panel' }, [flash, renderNexioPanel(d, notify)])
+  }
 
   return h('main', { class: 'admin-shell admin-shell--panel' }, [
-    h('div', { class: 'admin-head' }, [
-      h('div', {}, [
-        h('h1', { class: 'admin-title', text: d['admin.panelTitle'] }),
-        h('p', { class: 'admin-sub', text: `${d['admin.sessionExpires']}：${expires}` }),
-      ]),
-      h('div', { class: 'admin-head__actions' }, [langSwitch(), viewSite, signOut]),
-    ]),
-    h('p', { class: 'admin-hint', text: d['admin.publicHint'] }),
-    renderPanel(),
+    adminTopbar(d, title, true),
+    body,
   ])
 }
 
@@ -127,6 +190,7 @@ async function signOutRequest(): Promise<void> {
     /* 离线也要让本地状态回到未登录 */
   }
   resetPanelCache()
+  view = 'home'
   session = { status: 'ready', authenticated: false, configured: true, expiresAt: null, missing: [] }
   render()
 }
@@ -142,11 +206,8 @@ function notice(text: string, isError = false): HTMLElement {
 
 function render(): void {
   const d = dict(state.lang)
-
   document.title = d['admin.metaTitle']
-  document
-    .querySelector('meta[name="description"]')
-    ?.setAttribute('content', d['admin.metaDescription'])
+  document.querySelector('meta[name="description"]')?.setAttribute('content', d['admin.metaDescription'])
 
   if (session.status === 'checking') {
     root.replaceChildren(shell(d['admin.title'], notice(d['admin.checking'])))
@@ -157,76 +218,53 @@ function render(): void {
     return
   }
   if (!session.configured) {
-    root.replaceChildren(
-      shell(
-        d['admin.title'],
-        notice(d['admin.errorNotConfigured'].replace('{missing}', session.missing.join('、')), true),
-      ),
-    )
+    root.replaceChildren(shell(d['admin.title'], notice(d['admin.errorNotConfigured'].replace('{missing}', session.missing.join('、')), true)))
     return
   }
   if (session.authenticated) {
-    // 面板渲染出错时不要让页面停留在登录表单上假装「连不上后端」——直接显示真实原因
     try {
       root.replaceChildren(panelShell())
     } catch (error) {
       console.error('[admin] panel render failed', error)
-      root.replaceChildren(
-        shell(
-          d['admin.panelTitle'],
-          notice(error instanceof Error ? error.message : String(error), true),
-        ),
-      )
+      root.replaceChildren(shell(d['admin.panelTitle'], notice(error instanceof Error ? error.message : String(error), true)))
     }
     return
   }
-
-  root.replaceChildren(
-    shell(
-      d['admin.title'],
-      renderLogin((expiresAt) => {
-        session = { status: 'ready', authenticated: true, configured: true, expiresAt, missing: [] }
-        render()
-      }),
-    ),
-  )
+  root.replaceChildren(shell(d['admin.title'], renderLogin((expiresAt) => {
+    session = { status: 'ready', authenticated: true, configured: true, expiresAt, missing: [] }
+    render()
+  })))
 }
 
 async function loadSession(): Promise<void> {
   try {
     const response = await fetch(`${ADMIN_API_BASE}session`, { cache: 'no-store' })
     if (!response.ok) throw new Error(String(response.status))
-    const data = (await response.json()) as {
-      authenticated?: boolean
-      configured?: boolean
-      expiresAt?: number | null
-      missing?: string[]
-    }
-    session = {
-      status: 'ready',
-      authenticated: Boolean(data.authenticated),
-      configured: data.configured !== false,
-      expiresAt: data.expiresAt ?? null,
-      missing: data.missing ?? [],
-    }
+    const data = (await response.json()) as { authenticated?: boolean; configured?: boolean; expiresAt?: number | null; missing?: string[] }
+    session = { status: 'ready', authenticated: Boolean(data.authenticated), configured: data.configured !== false, expiresAt: data.expiresAt ?? null, missing: data.missing ?? [] }
   } catch {
     session = { status: 'no-backend', authenticated: false, configured: true, expiresAt: null, missing: [] }
   }
   render()
 }
 
-// 后台整页套用站点令牌（纸白 / 墨 / 赤陶），避免和前台风格割裂
+function viewFromHash(): AdminView {
+  const h = location.hash.replace(/^#/, '')
+  return h === 'links' || h === 'nexio' ? h : 'home'
+}
+view = viewFromHash()
+window.addEventListener('popstate', () => {
+  view = viewFromHash()
+  if (session.authenticated) render()
+})
+
 document.documentElement.classList.add('admin-page')
 applyTheme()
 document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en'
-
 subscribe(render)
-// 语言/主题切换会整页重渲染，面板内部（保存成功后）也用它来刷新
 setPanelRerender(render)
-
 void (async () => {
-  // 先套用内容覆盖，后台表单里显示的才是线上真实生效的内容
-  await loadContentOverrides()
+  await Promise.resolve()
   render()
   await loadSession()
 })()

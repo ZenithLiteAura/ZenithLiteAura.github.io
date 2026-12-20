@@ -313,3 +313,80 @@
 .admin-nexio-content { margin-top: .6rem; color: var(--text-2); font-size: .9rem; line-height: 1.7; white-space: pre-wrap; word-break: break-word }
 .admin-check { display: flex; align-items: center; gap: .5rem; min-height: 40px; color: var(--text-2); font-family: var(--font-mono); font-size: .76rem }
 .admin-check input { accent-color: var(--primary) }
+
+
+/* ====== 二级页面导航 ====== */
+.admin-head--nav { margin-bottom: .2rem }
+.admin-head__title { display: flex; align-items: flex-start; gap: .8rem; flex-wrap: wrap }
+.admin-head__back { padding-top: .25rem }
+.admin-session-row { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap }
+.admin-nav-section { margin-top: .4rem }
+.admin-nav-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem; margin-top: .9rem }
+.admin-nav-card{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .35rem;
+  min-height: 150px;
+  padding: 1.1rem 1.2rem;
+  text-align: left;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color .18s ease, background-color .18s ease, transform .18s ease;
+}
+.admin-nav-card:hover{ border-color: var(--primary); background: var(--bg-2); transform: translateY(-1px) }
+.admin-nav-card:focus-visible{ outline: 2px solid var(--primary); outline-offset: 2px }
+.admin-nav-card__kicker{
+  font-size: .66rem; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--primary);
+}
+.admin-nav-card__title{ font-family: var(--font-sans); font-size: 1.08rem; font-weight: 500 }
+.admin-nav-card__desc{ font-family: var(--font-mono); font-size: .74rem; line-height: 1.6; color: var(--text-3) }
+.admin-nav-card__arrow{ position: absolute; right: 1rem; bottom: .9rem; color: var(--text-3); font-size: 1.1rem; transition: transform .18s ease, color .18s ease }
+.admin-nav-card:hover .admin-nav-card__arrow{ transform: translateX(3px); color: var(--primary) }
+
+/* ====== Nexio Next 反馈二级页 ====== */
+.admin-nexio-block{ background: transparent; border: none; padding: 0 }
+.admin-block__head{ display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap }
+.admin-nexio-filters{ display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; margin-top: .9rem }
+.admin-nexio-filter{ width: auto; min-width: 120px; flex: 0 1 auto }
+.admin-nexio-search{ flex: 1 1 220px; min-width: 160px }
+.admin-nexio-filters .admin-hint{ margin-left: auto; white-space: nowrap }
+.admin-nexio-top{ display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; flex-wrap: wrap }
+.admin-nexio-titlewrap{ display: flex; flex-direction: column; gap: .25rem; min-width: 0 }
+.admin-nexio-titlewrap strong{ font-family: var(--font-sans); font-size: 1.05rem; font-weight: 600 }
+.admin-nexio-status{ display: inline-flex; align-items: center; gap: .4rem; flex: none }
+.admin-nexio-badge{
+  display: inline-flex; align-items: center; gap: .35rem;
+  padding: .28rem .6rem; border-radius: 999px;
+  font-family: var(--font-mono); font-size: .68rem; letter-spacing: .02em;
+  color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--line));
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+.admin-nexio-badge[data-status='rejected'], .admin-nexio-badge[data-status='duplicate']{ color: var(--text-3); border-color: var(--line-2); background: transparent }
+.admin-nexio-badge[data-status='released']{ color: var(--primary); border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, transparent) }
+.admin-nexio-badge[data-status='pending']{ color: var(--text-2); border-color: var(--line-2); background: transparent }
+.admin-nexio-updated{
+  display: none; align-items: center; gap: .3rem;
+  padding: .32rem .7rem; border-radius: 999px;
+  font-family: var(--font-mono); font-size: .72rem; font-weight: 600;
+  color: var(--on-primary); background: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.admin-nexio-updated.is-visible{ display: inline-flex; animation: adminPop .28s ease both }
+.admin-nexio-item.is-updated{ border-color: var(--primary); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent) }
+@keyframes adminPop{ from{ opacity:0; transform: translateY(3px) scale(.96) } to{ opacity:1; transform: none } }
+.admin-nexio-actions{ align-items: flex-end }
+.admin-nexio-actions .admin-field{ flex: 0 1 auto; min-width: 140px }
+.admin-nexio-actions .admin-select{ min-width: 140px }
+@media (prefers-reduced-motion: reduce){ .admin-nexio-updated.is-visible{ animation: none } .admin-nav-card, .admin-nav-card__arrow{ transition: none } }
+@media (max-width: 640px){
+  .admin-nav-grid{ grid-template-columns: 1fr }
+  .admin-nexio-actions{ align-items: stretch }
+  .admin-nexio-actions .admin-field{ flex: 1 1 100% }
+  .admin-nexio-actions .btn{ flex: 1 1 auto }
+}

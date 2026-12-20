@@ -24,15 +24,43 @@ const MAX_SCRIPT = 512 * 1024
 const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/
 const SHARE_CODE_RE = /^[A-Za-z0-9_-]{8,32}$/
 const APPROVED_TYPES = new Set(['bug', 'feature'])
-const APPROVED_STATUSES = new Set(['open', 'reviewing', 'in_progress', 'fixed', 'closed', 'released'])
+// 原版 Nexio 客户端状态词表（10 个）。自建云端首版曾用 open/reviewing/in_progress/fixed/released/closed 六态，
+// 现已切回原版；旧记录在读取/后台展示时按 LEGACY_STATUS_MAP 归一化，客户端无需知道旧值。
+const APPROVED_STATUSES = new Set([
+  'pending', 'received', 'reviewing', 'planned', 'in_progress',
+  'done', 'pending_release', 'released', 'rejected', 'duplicate',
+])
 
 const STATUS_LABELS: Record<string, string> = {
-  open: '已收到',
+  pending: '待处理',
+  received: '已收到',
   reviewing: '评估中',
-  in_progress: '处理中',
-  fixed: '已修复',
-  closed: '已关闭',
-  released: '已发布',
+  planned: '已排期',
+  in_progress: '修复中',
+  done: '开发完成',
+  pending_release: '开发完成待发版',
+  released: '已发版',
+  rejected: '暂不采纳',
+  duplicate: '重复提交',
+}
+
+// 自建云端首版六态 → 原版十态（只影响已有旧记录/旧管理端请求的兼容归一化）
+const LEGACY_STATUS_MAP: Record<string, string> = {
+  open: 'received',
+  fixed: 'done',
+  closed: 'rejected',
+}
+
+function canonicalStatus(status: string): string {
+  const raw = String(status || '').trim()
+  return LEGACY_STATUS_MAP[raw] || raw
+}
+
+/** 原版状态中文文案：in_progress 在 Bug 上是「修复中」、新功能上是「开发中」 */
+function statusLabel(status: string, type?: string): string {
+  const s = canonicalStatus(status)
+  if (s === 'in_progress') return type === 'feature' ? '开发中' : '修复中'
+  return STATUS_LABELS[s] || s
 }
 
 type JsonObject = Record<string, unknown>
@@ -252,13 +280,14 @@ async function getShare(request: Request, env: Env): Promise<Response> {
 /* ------------------------------ 反馈 ------------------------------ */
 
 function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObject {
+  const status = canonicalStatus(record.status)
   const out: JsonObject = {
     id: record.id,
     type: record.type,
     title: record.title,
     summary: record.summary || '',
-    status: record.status,
-    status_label: record.status_label || STATUS_LABELS[record.status] || record.status,
+    status,
+    status_label: statusLabel(status, record.type),
     status_note: record.status_note || '',
     version: record.version || '',
     updated_at: record.updated_at,
@@ -266,7 +295,9 @@ function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObje
   if (includeContent) {
     out.content = record.content
     out.created_at = record.created_at
-    out.timeline = record.timeline
+    out.timeline = Array.isArray(record.timeline)
+      ? record.timeline.map((entry) => ({ ...entry, status: canonicalStatus(entry.status) }))
+      : record.timeline
   }
   return out
 }
@@ -332,7 +363,7 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
 
   const now = new Date()
   const id = `fb_${randomToken(9)}`
-  const timeline = [{ status: 'open', note: '已收到', version: '', at: nowIso(now.getTime()) }]
+  const timeline = [{ status: 'pending', note: '待处理', version: '', at: nowIso(now.getTime()) }]
   const record: FeedbackRecord = {
     id,
     device_id: deviceId,
@@ -340,8 +371,8 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
     title,
     content,
     email,
-    status: 'open',
-    status_label: STATUS_LABELS.open,
+    status: 'pending',
+    status_label: statusLabel('pending', type),
     status_note: '',
     version: '',
     created_at: nowIso(now.getTime()),
@@ -533,8 +564,10 @@ async function adminRecords(env: Env, kind: string): Promise<JsonObject[]> {
     if (!raw) continue
     try {
       const record = JSON.parse(raw) as JsonObject
-      if (kind === 'fbs' || kind === 'fb') {
-        rows.push({ ...record })
+      if (kind === 'fb') {
+        const status = canonicalStatus(asString(record.status, 40) || 'pending')
+        const type = asString(record.type, 12)
+        rows.push({ ...record, status, status_label: statusLabel(status, type) })
       } else {
         rows.push({ ...record, script: typeof record.script === 'string' ? record.script.slice(0, 2000) : '' })
       }
@@ -583,20 +616,26 @@ async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response
   } catch {
     return errorResponse(500, '反馈记录损坏')
   }
-  const status = asString(raw.status, 24)
+  const rawStatus = asString(raw.status, 24)
+  const status = rawStatus ? canonicalStatus(rawStatus) : ''
   if (status && !APPROVED_STATUSES.has(status)) return errorResponse(400, 'status 不合法')
   const note = asString(raw.status_note, 300)
   const version = asString(raw.version, 40)
   const summary = asString(raw.summary, 300)
   const roadmap = raw.roadmap === undefined ? record.roadmap : raw.roadmap === true
-  const changedStatus = Boolean(status && status !== record.status)
+  const changedStatus = Boolean(status && status !== canonicalStatus(record.status))
   if (changedStatus) {
     record.status = status
-    record.status_label = STATUS_LABELS[status] || status
+    record.status_label = statusLabel(status, record.type)
     record.version = version || record.version
     record.timeline = Array.isArray(record.timeline) ? record.timeline : []
     record.timeline.push({ status, note, version, at: nowIso() })
-  } else if (note || version || changedStatus) {
+  } else if (status && status !== record.status) {
+    // 旧记录第一次被原版状态保存时也顺手归一化（例如 open→received），不算状态变化、不追加时间线
+    record.status = status
+    record.status_label = statusLabel(status, record.type)
+  }
+  if (note || version) {
     if (note) record.status_note = note
     if (version) record.version = version
   }

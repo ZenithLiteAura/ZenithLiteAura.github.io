@@ -21,6 +21,10 @@ type FeedbackRow = {
 type Notify = (text: string, isError?: boolean) => void
 
 const NEXIO_ADMIN_API = ADMIN_API_BASE + 'nexio'
+const STATUS_ORDER = [
+  'pending', 'received', 'reviewing', 'planned', 'in_progress',
+  'done', 'pending_release', 'released', 'rejected', 'duplicate',
+] as const
 
 function field(label: string, control: HTMLElement): HTMLElement {
   return h('label', { class: 'admin-field' }, [
@@ -39,23 +43,67 @@ async function request(path: string, init?: RequestInit): Promise<{ ok: boolean;
   }
 }
 
+function statusText(d: ReturnType<typeof dict>, status: string, type: string, fallback = ''): string {
+  if (status === 'in_progress') {
+    return type === 'feature'
+      ? d['admin.nexioStatus.in_progressFeature']
+      : d['admin.nexioStatus.in_progressBug']
+  }
+  const key = ('admin.nexioStatus.' + status) as keyof typeof d
+  return d[key] ?? fallback ?? status
+}
+
 function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   const list = h('div', { class: 'admin-nexio-list' })
   const reload = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioRefresh'] })
 
-  const renderRows = (records: FeedbackRow[]): void => {
-    if (!records.length) {
+  // 筛选条：状态 / 类型 / 关键字
+  const filterStatus = h('select', { class: 'admin-input admin-select admin-nexio-filter' }, [
+    h('option', { value: '', text: d['admin.nexioFilterAllStatus'] }),
+    ...STATUS_ORDER.map((key) => h('option', { value: key, text: statusText(d, key, 'bug') })),
+  ])
+  const filterType = h('select', { class: 'admin-input admin-select admin-nexio-filter' }, [
+    h('option', { value: '', text: d['admin.nexioFilterAllType'] }),
+    h('option', { value: 'bug', text: d['admin.nexioTypeBug'] }),
+    h('option', { value: 'feature', text: d['admin.nexioTypeFeature'] }),
+  ])
+  const filterQuery = h('input', {
+    class: 'admin-input admin-nexio-filter admin-nexio-search',
+    type: 'search',
+    placeholder: d['admin.nexioFilterPlaceholder'],
+  })
+  const filterCount = h('span', { class: 'admin-hint' })
+
+  let allRecords: FeedbackRow[] = []
+  let lastUpdated: Record<string, { status: string; type: string; at: number }> = {}
+
+  const paint = (): void => {
+    const q = filterQuery.value.trim().toLowerCase()
+    const statusVal = filterStatus.value
+    const typeVal = filterType.value
+    const filtered = allRecords.filter((r) => {
+      if (statusVal && r.status !== statusVal) return false
+      if (typeVal && r.type !== typeVal) return false
+      if (q) {
+        const hay = `${r.title} ${r.content} ${r.id} ${r.status_label ?? ''} ${r.status_note ?? ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+    filterCount.textContent = `${filtered.length} / ${allRecords.length}`
+
+    if (!filtered.length) {
       list.replaceChildren(h('p', { class: 'admin-hint', text: d['admin.nexioEmpty'] }))
       return
     }
+
     list.replaceChildren(
-      ...records.map((record) => {
-        const status = h('select', { class: 'admin-input admin-select' })
-        for (const key of ['open', 'reviewing', 'in_progress', 'fixed', 'released', 'closed']) {
-          const label = d[('admin.nexioStatus.' + key) as keyof typeof d]
-          status.append(h('option', { value: key, text: label }))
+      ...filtered.map((record) => {
+        const select = h('select', { class: 'admin-input admin-select' })
+        for (const key of STATUS_ORDER) {
+          select.append(h('option', { value: key, text: statusText(d, key, record.type, record.status_label) }))
         }
-        status.value = record.status
+        select.value = record.status
         const summary = h('input', {
           class: 'admin-input',
           type: 'text',
@@ -77,16 +125,51 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
         const publicBox = h('input', { type: 'checkbox', checked: record.roadmap === true })
         const update = h('button', { class: 'btn btn--primary admin-btn', type: 'button', text: d['admin.nexioUpdate'] })
         const remove = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioDelete'] })
+        const remember = lastUpdated[record.id]
+        const freshNotice = remember && Date.now() - remember.at < 6000
+        const updatedBanner = h('span', { class: 'admin-nexio-updated' + (freshNotice ? ' is-visible' : ''), role: 'status', text: freshNotice ? `${d['admin.nexioUpdated']} ${statusText(d, remember.status, remember.type)}` : d['admin.nexioUpdated'] })
+        const articleClass = 'admin-block admin-nexio-item' + (freshNotice ? ' is-updated' : '')
+        const badge = h('span', { class: 'admin-nexio-badge', text: '' })
+
+        // 每个卡片单独的状态提示，刷新列表后仍可见
+        const article = h('article', { class: articleClass, 'data-id': record.id }, [
+          h('div', { class: 'admin-nexio-top' }, [
+            h('div', { class: 'admin-nexio-titlewrap' }, [
+              h('strong', { text: record.title }),
+              h('span', { class: 'admin-hint mono', text: `${d['admin.nexioId']} ${record.id} · ${d['admin.nexioCreated']} ${record.created_at}` }),
+            ]),
+            h('span', { class: 'admin-nexio-status' }, [badge]),
+          ]),
+          h('p', { class: 'admin-nexio-content', text: record.content }),
+          h('div', { class: 'admin-grid' }, [
+            field(d['admin.nexioSummary'], summary),
+            field(d['admin.nexioVersion'], version),
+            field(d['admin.nexioNote'], note),
+            field(d['admin.nexioToRoadmap'], h('label', { class: 'admin-check' }, [publicBox, h('span', { text: d['admin.nexioToRoadmap'] })])),
+          ]),
+          h('div', { class: 'admin-actions admin-nexio-actions' }, [
+            field(d['admin.nexioStatusLabel'], select),
+            update,
+            remove,
+            updatedBanner,
+          ]),
+        ])
+        badge.textContent = statusText(d, record.status, record.type, record.status_label)
+        ;(badge as HTMLElement).dataset.status = record.status
+        ;(badge as HTMLElement).dataset.type = record.type
+        if (record.status === 'in_progress') badge.textContent = statusText(d, record.status, record.type, record.status_label)
 
         update.addEventListener('click', () => {
           void (async () => {
+            update.setAttribute('disabled', '')
+            update.textContent = d['admin.nexioSaving']
             notify(d['admin.saving'])
             const result = await request(`${NEXIO_ADMIN_API}/feedback/update`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
                 id: record.id,
-                status: status.value,
+                status: select.value,
                 summary: summary.value.trim(),
                 version: version.value.trim(),
                 status_note: note.value.trim(),
@@ -94,13 +177,27 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
               }),
             })
             if (result.ok) {
-              notify(d['admin.saved'])
-              void load()
+              const body = result.data as { record?: FeedbackRow } | null
+              const fresh = body?.record
+              const label = fresh ? statusText(d, fresh.status, fresh.type, fresh.status_label) : statusText(d, select.value, record.type, record.status_label)
+              notify(`${d['admin.nexioUpdated']} ${label}`, false)
+              if (fresh) {
+                const idx = allRecords.findIndex((x) => x.id === record.id)
+                if (idx >= 0) allRecords[idx] = { ...allRecords[idx], ...fresh }
+                lastUpdated[record.id] = { status: fresh.status, type: fresh.type, at: Date.now() }
+                paint()
+                window.setTimeout(() => { delete lastUpdated[record.id]; paint() }, 6000)
+              } else {
+                void load()
+              }
             } else {
               notify(`${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`, true)
             }
+            update.removeAttribute('disabled')
+            update.textContent = d['admin.nexioUpdate']
           })()
         })
+
         remove.addEventListener('click', () => {
           if (!confirm(d['admin.nexioDeleteConfirm'])) return
           void (async () => {
@@ -118,20 +215,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           })()
         })
 
-        return h('article', { class: 'admin-block admin-nexio-item' }, [
-          h('div', { class: 'admin-nexio-top' }, [
-            h('strong', { text: record.title }),
-            h('span', { class: 'admin-hint mono', text: `${record.type} · ${record.id} · ${record.created_at}` }),
-          ]),
-          h('p', { class: 'admin-nexio-content', text: record.content }),
-          h('div', { class: 'admin-grid' }, [
-            field(d['admin.nexioSummary'], summary),
-            field(d['admin.nexioVersion'], version),
-            field(d['admin.nexioNote'], note),
-            field(d['admin.nexioToRoadmap'], h('label', { class: 'admin-check' }, [publicBox, h('span', { text: d['admin.nexioToRoadmap'] })])),
-          ]),
-          h('div', { class: 'admin-actions' }, [field('状态', status), update, remove]),
-        ])
+        return article
       }),
     )
   }
@@ -142,22 +226,31 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
       list.replaceChildren(h('p', { class: 'admin-hint', text: `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）` }))
       return
     }
-    const records = (result.data as { records?: FeedbackRow[] } | null)?.records ?? []
-    renderRows(records)
+    allRecords = (result.data as { records?: FeedbackRow[] } | null)?.records ?? []
+    paint()
   }
 
+  for (const control of [filterStatus, filterType, filterQuery]) {
+    control.addEventListener('input', paint)
+    control.addEventListener('change', paint)
+  }
   reload.addEventListener('click', () => void load())
   void load()
 
-  return h('section', { class: 'admin-block' }, [
-    h('h2', { class: 'admin-block__title', text: d['admin.sectionNexio'] }),
+  const filterBar = h('div', { class: 'admin-nexio-filters' }, [filterStatus, filterType, filterQuery, filterCount])
+  return h('section', { class: 'admin-block admin-nexio-block' }, [
+    h('div', { class: 'admin-block__head' }, [
+      h('h2', { class: 'admin-block__title', text: d['admin.sectionNexio'] }),
+      reload,
+    ]),
     h('p', { class: 'admin-hint', text: d['admin.nexioHint'] }),
+    filterBar,
     list,
-    h('div', { class: 'admin-actions' }, [reload]),
   ])
 }
 
-export { ADMIN_API_BASE }
-export function renderNexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
+export function renderNexioPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   return nexioSection(d, notify)
 }
+
+export { ADMIN_API_BASE }

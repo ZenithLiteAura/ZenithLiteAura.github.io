@@ -92,6 +92,8 @@
 
 ## 3. 反馈与开发进度
 
+状态词表（原版 Nexio 客户端）：`pending` 待处理 → `received` 已收到 → `reviewing` 评估中 → `planned` 已排期 → `in_progress` 修复中/开发中 → `done` 开发完成 → `pending_release` 开发完成待发版 → `released` 已发版；终止态 `rejected` 暂不采纳、`duplicate` 重复提交。
+
 ### 提交 `POST /Nexio-Next/api/feedback`
 
 ```json
@@ -111,7 +113,7 @@
 
 - `type` 仅 `bug` / `feature`
 - 成功 `201 { "id": "fb_xxx" }`
-- 初始状态 `open`（已收到），写入一条 timeline
+- 初始状态 `pending`（待处理），写入一条 timeline（原版 Nexio 状态词表）
 - 每 IP 每 10 分钟最多 12 次
 
 ### 我的反馈 `GET /Nexio-Next/api/feedback/mine?device_id=...&email=...&limit=100`
@@ -180,11 +182,17 @@
 }
 ```
 
-  - `status` 允许：`open`, `reviewing`, `in_progress`, `fixed`, `released`, `closed`
+  - `status` 允许（原版 Nexio 10 态）：`pending`（待处理）、`received`（已收到）、`reviewing`（评估中）、`planned`（已排期）、`in_progress`（修复中/开发中，按 type 区分）、`done`（开发完成）、`pending_release`（开发完成待发版）、`released`（已发版）、`rejected`（暂不采纳）、`duplicate`（重复提交）
+- 兼容旧记录：自建云端首版六态在读取/后台列表时自动归一化：`open→received`、`fixed→done`、`closed→rejected`；`reviewing`、`in_progress`、`released` 保持不变。状态标签 `status_label` 由服务端按原版文案重新计算（`in_progress` 按 type 返回修复中或开发中）。
   - 状态变化时追加一条 timeline；勾选 `roadmap` 才会出现在公开开发进度
 - `POST /admin/api/nexio/feedback/delete` → `{ "id": "fb_xxx" }`
 
-后台 UI：`/admin` 登录后，在「链接页」区块下方有「Nexio Next 反馈」区，可改状态、备注、版本、摘要、公开开关，删除反馈。
+后台 UI：`/admin` 登录后先看到两个二级入口：「链接页」和「Nexio Next 反馈」。
+
+- 链接页：管理 `/links/` 的排列、链接与顺序
+- Nexio Next 反馈：筛选（状态 / 类型 / 关键字）、改状态、备注、版本、摘要、公开开关、删除反馈；更新成功后反馈卡片会出现明显的「✓ 已更新 + 新状态」徽标，顶部也会提示
+
+- 状态词表按原版客户端：`pending` 待处理 → `received` 已收到 → `reviewing` 评估中 → `planned` 已排期 → `in_progress` 修复中（Bug）/开发中（新功能）→ `done` 开发完成 → `pending_release` 开发完成待发版 → `released` 已发版；终止态 `rejected` 暂不采纳、`duplicate` 重复提交。新提交的反馈默认 `pending`（待处理）。
 
 ---
 
@@ -206,5 +214,5 @@
 
 - `npm run build`（`tsc --noEmit` + Vite）通过
 - API 验收 27/27 通过（分享创建/取回/过期/404/过大/坏数据；反馈提交/查询/归属删除/roadmap；AI 脚本；未实现接口 404；405）
-- 管理端闭环实测：创建反馈 → 列表 → 改 `in_progress`（追加时间线）→ roadmap 可见 → 再改 `fixed`（时间线 3 条）→ 其它 device 删除 403 → 本人删除 200
+- 管理端闭环实测：创建反馈 → 列表 → 改 `in_progress`（追加时间线）→ roadmap 可见 → 再改 `pending_release`（时间线 3 条）→ 其它 device 删除 403 → 本人删除 200
 - 后台会话 cookie 已验证：`/admin/api/nexio/session` 返回 `authenticated: true`；`/admin/api/nexio/feedback` 带 cookie 可读，未登录返回 401
