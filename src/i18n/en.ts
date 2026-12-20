@@ -216,4 +216,12 @@ export const en: Dict = {
   'admin.nexioStatsActiveShort': 'active',
   'admin.nexioStatsEmpty': 'No data yet',
 
+  'admin.nexioStatsAndroidOnly': 'Android-only distribution — details below cover Android devices',
+  'admin.nexioStatsAndroidVersions': 'Android version',
+  'admin.nexioStatsAppVersions': 'App version',
+  'admin.nexioStatsModels': 'Device model',
+  'admin.nexioStatsBrands': 'Brand',
+  'admin.nexioStatsManufacturers': 'Manufacturer',
+  'admin.nexioStatsSdk': 'SDK level',
+
 }

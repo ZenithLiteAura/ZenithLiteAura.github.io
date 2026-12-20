@@ -27,6 +27,16 @@ type StatsSummary = {
   daily?: Array<{ date: string; active: number }>
   platforms?: Record<string, { installs: number; active: number }>
   versions?: Record<string, { installs: number; active: number }>
+  android?: {
+    installs?: number
+    active?: number
+    app_versions?: Record<string, { installs: number; active: number }>
+    android_versions?: Record<string, { installs: number; active: number }>
+    device_models?: Record<string, { installs: number; active: number }>
+    brands?: Record<string, { installs: number; active: number }>
+    manufacturers?: Record<string, { installs: number; active: number }>
+    sdk_levels?: Record<string, { installs: number; active: number }>
+  }
 }
 
 const NEXIO_ADMIN_API = ADMIN_API_BASE + 'nexio'
@@ -79,8 +89,7 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
     ])
 
   const renderStats = (data: StatsSummary): void => {
-    const platforms = data.platforms ?? {}
-    const versions = Object.entries(data.versions ?? {}).slice(0, 5)
+    const android = data.android ?? {}
     const rows = (items: Array<[string, { installs: number; active: number }]>): HTMLElement[] =>
       items.map(([name, counts]) =>
         h('div', { class: 'admin-stats-row' }, [
@@ -91,12 +100,17 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
           }),
         ]),
       )
-    const platformRows = Object.keys(platforms).length
-      ? rows(Object.entries(platforms))
-      : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]
-    const versionRows = versions.length
-      ? rows(versions)
-      : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]
+    const detailCard = (
+      title: string,
+      items: Array<[string, { installs: number; active: number }]>,
+    ): HTMLElement =>
+      h('div', { class: 'admin-stats-col' }, [
+        h('h3', { class: 'admin-stats-sub', text: title }),
+        ...(items.length
+          ? rows(items)
+          : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]),
+      ])
+    const appVersions = Object.entries(android.app_versions ?? data.versions ?? {})
 
     body.replaceChildren(
       h('div', { class: 'admin-stats-grid' }, [
@@ -104,15 +118,14 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
         tile(d['admin.nexioStatsActive'], data.total_active_devices),
         tile(d['admin.nexioStatsDau'], data.dau),
       ]),
-      h('div', { class: 'admin-stats-breakdown' }, [
-        h('div', { class: 'admin-stats-col' }, [
-          h('h3', { class: 'admin-stats-sub', text: d['admin.nexioStatsPlatforms'] }),
-          ...platformRows,
-        ]),
-        h('div', { class: 'admin-stats-col' }, [
-          h('h3', { class: 'admin-stats-sub', text: d['admin.nexioStatsVersions'] }),
-          ...versionRows,
-        ]),
+      h('p', { class: 'admin-hint admin-stats-note', text: d['admin.nexioStatsAndroidOnly'] }),
+      h('div', { class: 'admin-stats-breakdown admin-stats-breakdown--android' }, [
+        detailCard(d['admin.nexioStatsAndroidVersions'], Object.entries(android.android_versions ?? {})),
+        detailCard(d['admin.nexioStatsAppVersions'], appVersions),
+        detailCard(d['admin.nexioStatsModels'], Object.entries(android.device_models ?? {})),
+        detailCard(d['admin.nexioStatsBrands'], Object.entries(android.brands ?? {})),
+        detailCard(d['admin.nexioStatsManufacturers'], Object.entries(android.manufacturers ?? {})),
+        detailCard(d['admin.nexioStatsSdk'], Object.entries(android.sdk_levels ?? {})),
       ]),
     )
   }

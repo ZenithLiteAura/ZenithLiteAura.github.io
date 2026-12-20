@@ -212,4 +212,12 @@ export const zh = {
   'admin.nexioStatsActiveShort': '活跃',
   'admin.nexioStatsEmpty': '暂无数据',
 
+  'admin.nexioStatsAndroidOnly': '当前仅分发 Android 平台，以下为 Android 设备明细',
+  'admin.nexioStatsAndroidVersions': 'Android 版本',
+  'admin.nexioStatsAppVersions': '应用版本',
+  'admin.nexioStatsModels': '手机型号',
+  'admin.nexioStatsBrands': '品牌',
+  'admin.nexioStatsManufacturers': '厂商',
+  'admin.nexioStatsSdk': 'SDK 级别',
+
 } as const

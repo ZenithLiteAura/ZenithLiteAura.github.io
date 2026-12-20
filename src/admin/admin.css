@@ -323,6 +323,8 @@
 .admin-stat__value{ font-family:var(--font-sans); font-size:1.6rem; font-weight:500; line-height:1.1 }
 .admin-stat__label{ font-size:.66rem }
 .admin-stats-breakdown{ display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-top:1rem }
+.admin-stats-note{ margin-top:1rem }
+.admin-stats-breakdown--android{ grid-template-columns:repeat(2,minmax(0,1fr)) }
 .admin-stats-col{ border:1px solid var(--line); border-radius:4px; padding:.9rem 1rem; background:var(--card) }
 .admin-stats-sub{ font-family:var(--font-mono); font-size:.68rem; letter-spacing:.1em; text-transform:uppercase; color:var(--text-3); font-weight:500 }
 .admin-stats-row{ display:flex; justify-content:space-between; gap:.75rem; padding:.5rem 0; border-bottom:1px solid var(--line); font-size:.78rem }

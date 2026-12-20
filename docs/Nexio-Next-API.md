@@ -232,7 +232,17 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
     "harmony": { "installs": 0, "active": 0 },
     "desktop": { "installs": 0, "active": 0 }
   },
-  "versions": { "2.0.5": { "installs": 2, "active": 1 } }
+  "versions": { "2.0.5": { "installs": 2, "active": 1 } },
+  "android": {
+    "installs": 2,
+    "active": 1,
+    "app_versions": { "2.0.5": { "installs": 2, "active": 1 } },
+    "android_versions": { "16": { "installs": 2, "active": 1 } },
+    "device_models": { "Xiaomi 14": { "installs": 2, "active": 1 } },
+    "brands": { "Xiaomi": { "installs": 2, "active": 1 } },
+    "manufacturers": { "Xiaomi": { "installs": 2, "active": 1 } },
+    "sdk_levels": { "35": { "installs": 2, "active": 1 } }
+  }
 }
 ```
 
@@ -242,9 +252,11 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 - `daily`：最近 30 天（含今天）每天的活跃设备数 `[{date, active}]`，按日期升序
 - `platforms`：安装数按首次 install 的平台；活跃数按该设备最近一次 active 的平台（每设备只计一次）
 - `versions`：同口径按 `app_version` 统计；空值归为 `unknown`
+- `android`：Android 设备明细；安装数按首次 install 记录统计，活跃数按每台设备最近一次 active 记录统计（每设备只计一次）。字段包含 `installs`、`active`、`app_versions`（应用版本）、`android_versions`（Android 版本）、`device_models`（手机型号）、`brands`（品牌）、`manufacturers`（厂商）、`sdk_levels`（SDK 级别），每项为 `{ installs, active }`，空值归为 `unknown`
+- active 记录会同时保存上报的设备信息；旧 active 记录缺少这些字段时，汇总自动回退到该设备的 install 记录
 - 汇总时对 KV 键/设备哈希去重，重复上报不会重复计数。
 
-后台 UI：「Nexio Next 反馈」二级页顶部有「匿名统计」只读卡片，显示总安装设备、总活跃设备、今日 DAU、平台分布与版本分布。
+后台 UI：「Nexio Next 反馈」二级页顶部有「匿名统计」只读卡片，显示总安装设备、总活跃设备、今日 DAU，以及 Android 设备明细：Android 版本、应用版本、手机型号、品牌、厂商、SDK 级别（当前只分发 Android，其它平台不在网页端展示）。
 
 ---
 

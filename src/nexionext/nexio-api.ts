@@ -115,6 +115,11 @@ interface StatsInstallRecord {
 interface StatsActiveRecord {
   date: string
   app_version: string
+  device_model: string
+  brand: string
+  manufacturer: string
+  android_version: string
+  sdk_level: number
   platform: StatsPlatform
   recorded_at: string
 }
@@ -670,6 +675,11 @@ async function reportStats(request: Request, env: Env): Promise<Response> {
   const record: StatsActiveRecord = {
     date,
     app_version: appVersion,
+    device_model: deviceModel,
+    brand,
+    manufacturer,
+    android_version: androidVersion,
+    sdk_level: sdkLevel,
     platform,
     recorded_at: new Date(now).toISOString(),
   }
@@ -716,16 +726,38 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     if (!versions[version]) versions[version] = { installs: 0, active: 0 }
     return versions[version]
   }
+  const android = {
+    installs: 0,
+    active: 0,
+    app_versions: {} as Record<string, StatsCounts>,
+    android_versions: {} as Record<string, StatsCounts>,
+    device_models: {} as Record<string, StatsCounts>,
+    brands: {} as Record<string, StatsCounts>,
+    manufacturers: {} as Record<string, StatsCounts>,
+    sdk_levels: {} as Record<string, StatsCounts>,
+  }
+  const bump = (map: Record<string, StatsCounts>, key: string, field: 'installs' | 'active'): void => {
+    if (!map[key]) map[key] = { installs: 0, active: 0 }
+    map[key][field] += 1
+  }
+  const sortedCounts = (map: Record<string, StatsCounts>): Record<string, StatsCounts> =>
+    Object.fromEntries(Object.entries(map).sort((a, b) => b[1].installs + b[1].active - (a[1].installs + a[1].active)))
 
-  // 安装：按 deviceHash 唯一计数，读时去重。
+  // 安装：按 deviceHash 唯一计数，读时去重；同时保留 Android 维度明细。
   const installKeys = await listKvKeys(kv, STATS_INSTALL_PREFIX)
   const installDevices = new Set<string>()
+  const installMeta = new Map<string, StatsInstallRecord>()
   for (const key of installKeys) {
     const hash = key.slice(STATS_INSTALL_PREFIX.length)
     if (!hash || installDevices.has(hash)) continue
     installDevices.add(hash)
     let platform: StatsPlatform = 'desktop'
     let version = 'unknown'
+    let deviceModel = 'unknown'
+    let brand = 'unknown'
+    let manufacturer = 'unknown'
+    let androidVersion = 'unknown'
+    let sdkLevel = 0
     const raw = await kv.get(key)
     if (raw) {
       try {
@@ -734,19 +766,53 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
           platform = record.platform as StatsPlatform
         }
         if (typeof record.app_version === 'string' && record.app_version) version = record.app_version
+        if (typeof record.device_model === 'string' && record.device_model) deviceModel = record.device_model
+        if (typeof record.brand === 'string' && record.brand) brand = record.brand
+        if (typeof record.manufacturer === 'string' && record.manufacturer) manufacturer = record.manufacturer
+        if (typeof record.android_version === 'string' && record.android_version) androidVersion = record.android_version
+        if (typeof record.sdk_level === 'number' && Number.isFinite(record.sdk_level)) sdkLevel = record.sdk_level
       } catch {
         /* 损坏记录按默认维度统计 */
       }
     }
+    installMeta.set(hash, {
+      first_seen_at: '',
+      app_version: version,
+      device_model: deviceModel,
+      brand,
+      manufacturer,
+      android_version: androidVersion,
+      sdk_level: sdkLevel,
+      platform,
+    })
     platforms[platform].installs += 1
     versionCounts(version).installs += 1
+    if (platform === 'android') {
+      android.installs += 1
+      bump(android.app_versions, version, 'installs')
+      bump(android.android_versions, androidVersion, 'installs')
+      bump(android.device_models, deviceModel, 'installs')
+      bump(android.brands, brand, 'installs')
+      bump(android.manufacturers, manufacturer, 'installs')
+      bump(android.sdk_levels, String(sdkLevel), 'installs')
+    }
   }
 
   // 活跃：按 日期 + deviceHash 唯一计数；同设备跨日不重复计入 total_active_devices。
   const activeKeys = await listKvKeys(kv, STATS_ACTIVE_PREFIX)
   const activeDevices = new Set<string>()
   const dailySets = new Map<string, Set<string>>()
-  const latestByDevice = new Map<string, { date: string; platform: StatsPlatform; version: string }>()
+  type ActiveDeviceInfo = {
+    date: string
+    platform: StatsPlatform
+    version: string
+    deviceModel: string
+    brand: string
+    manufacturer: string
+    androidVersion: string
+    sdkLevel: number
+  }
+  const latestByDevice = new Map<string, ActiveDeviceInfo>()
   for (const key of activeKeys) {
     const rest = key.slice(STATS_ACTIVE_PREFIX.length)
     const sep = rest.indexOf(':')
@@ -762,8 +828,14 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     }
     daySet.add(hash)
 
-    let platform: StatsPlatform = 'desktop'
-    let version = 'unknown'
+    const install = installMeta.get(hash)
+    let platform: StatsPlatform = install?.platform ?? 'desktop'
+    let version = install?.app_version || 'unknown'
+    let deviceModel = install?.device_model || 'unknown'
+    let brand = install?.brand || 'unknown'
+    let manufacturer = install?.manufacturer || 'unknown'
+    let androidVersion = install?.android_version || 'unknown'
+    let sdkLevel = install?.sdk_level ?? 0
     const raw = await kv.get(key)
     if (raw) {
       try {
@@ -772,17 +844,33 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
           platform = record.platform as StatsPlatform
         }
         if (typeof record.app_version === 'string' && record.app_version) version = record.app_version
+        if (typeof record.device_model === 'string' && record.device_model) deviceModel = record.device_model
+        if (typeof record.brand === 'string' && record.brand) brand = record.brand
+        if (typeof record.manufacturer === 'string' && record.manufacturer) manufacturer = record.manufacturer
+        if (typeof record.android_version === 'string' && record.android_version) androidVersion = record.android_version
+        if (typeof record.sdk_level === 'number' && Number.isFinite(record.sdk_level)) sdkLevel = record.sdk_level
       } catch {
         /* ignore */
       }
     }
     const prev = latestByDevice.get(hash)
-    if (!prev || date > prev.date) latestByDevice.set(hash, { date, platform, version })
+    if (!prev || date > prev.date) {
+      latestByDevice.set(hash, { date, platform, version, deviceModel, brand, manufacturer, androidVersion, sdkLevel })
+    }
   }
 
   for (const item of latestByDevice.values()) {
     platforms[item.platform].active += 1
     versionCounts(item.version).active += 1
+    if (item.platform === 'android') {
+      android.active += 1
+      bump(android.app_versions, item.version, 'active')
+      bump(android.android_versions, item.androidVersion, 'active')
+      bump(android.device_models, item.deviceModel, 'active')
+      bump(android.brands, item.brand, 'active')
+      bump(android.manufacturers, item.manufacturer, 'active')
+      bump(android.sdk_levels, String(item.sdkLevel), 'active')
+    }
   }
 
   const today = shanghaiDate(now)
@@ -792,12 +880,6 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     daily.push({ date, active: dailySets.get(date)?.size ?? 0 })
   }
 
-  const sortedVersions = Object.fromEntries(
-    Object.entries(versions).sort(
-      (a, b) => b[1].installs + b[1].active - (a[1].installs + a[1].active),
-    ),
-  )
-
   return json({
     ok: true,
     total_installs: installDevices.size,
@@ -805,7 +887,17 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     dau: dailySets.get(today)?.size ?? 0,
     daily,
     platforms,
-    versions: sortedVersions,
+    versions: sortedCounts(versions),
+    android: {
+      installs: android.installs,
+      active: android.active,
+      app_versions: sortedCounts(android.app_versions),
+      android_versions: sortedCounts(android.android_versions),
+      device_models: sortedCounts(android.device_models),
+      brands: sortedCounts(android.brands),
+      manufacturers: sortedCounts(android.manufacturers),
+      sdk_levels: sortedCounts(android.sdk_levels),
+    },
   })
 }
 
