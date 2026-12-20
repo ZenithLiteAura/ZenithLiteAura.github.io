@@ -380,6 +380,11 @@
 .admin-nexio-top{ display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; flex-wrap: wrap }
 .admin-nexio-titlewrap{ display: flex; flex-direction: column; gap: .25rem; min-width: 0 }
 .admin-nexio-titlewrap strong{ font-family: var(--font-sans); font-size: 1.05rem; font-weight: 600 }
+.admin-texts-main{ display:flex; flex-wrap:wrap; gap:.75rem 1.5rem; align-items:baseline }
+.admin-texts-cred{ display:flex; align-items:baseline; gap:.5rem; min-width:0; flex-wrap:wrap }
+.admin-texts-label{ font-size:.64rem; letter-spacing:.08em; text-transform:uppercase; color:var(--text-3) }
+.admin-texts-value{ font-family:var(--font-mono); font-size:1rem; font-weight:600; color:var(--text); word-break:break-all }
+.admin-texts-meta{ margin-top:.35rem; font-family:var(--font-mono); font-size:.64rem; line-height:1.5; color:var(--text-3); word-break:break-all }
 .admin-nexio-status{ display: inline-flex; align-items: center; gap: .4rem; flex: none }
 .admin-nexio-badge{
   display: inline-flex; align-items: center; gap: .35rem;

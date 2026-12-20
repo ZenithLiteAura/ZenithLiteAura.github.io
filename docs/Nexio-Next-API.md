@@ -327,7 +327,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 - KV 键 `nexio-next:text:<id>` 保存 `{ id, username, password, packId, source, timestamp, created_at }`
 - 索引键 `nexio-next:texts` 保存记录 ID 列表，后台按新到旧展示
 - 限流：每 IP 每 10 分钟 60 次，超限 429 JSON；限流键使用独立前缀 `nexio-next:rl:receivetext:*`，IP 先做 SHA-256 哈希
-- 不保存明文 IP、User-Agent，不记录原始请求日志；后台列表中的密码在网页端掩码显示
+- 不保存明文 IP、User-Agent，不记录原始请求日志；后台列表中的账号和密码在网页端明文显示
 
 管理端只读查看：`GET /admin/api/nexio/texts?limit=50`（需要管理员会话，未登录 401），返回：
 
@@ -347,7 +347,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 }
 ```
 
-后台 UI：「Nexio Next 反馈」二级页的「收到的文本」只读卡片展示 username、packId、source、时间戳、created_at；密码掩码显示。
+后台 UI：「Nexio Next 反馈」二级页的「收到的文本」只读卡片以大号明文显示账号和密码，packId、source、timestamp、created_at 用小字显示。
 
 ---
 

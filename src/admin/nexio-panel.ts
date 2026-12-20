@@ -287,19 +287,23 @@ function textsCard(d: ReturnType<typeof dict>): HTMLElement {
     list.replaceChildren(
       ...records.map((record) =>
         h('article', { class: 'admin-block admin-nexio-item' }, [
-          h('div', { class: 'admin-nexio-top' }, [
-            h('div', { class: 'admin-nexio-titlewrap' }, [
-              h('strong', { text: record.username || '—' }),
-              h('span', {
-                class: 'admin-hint mono',
-                text: `packId ${record.packId || '—'} · source ${record.source || '—'}`,
-              }),
+          h('div', { class: 'admin-texts-main' }, [
+            h('div', { class: 'admin-texts-cred' }, [
+              h('span', { class: 'admin-texts-label mono', text: d['admin.nexioTextsUsername'] }),
+              h('strong', { class: 'admin-texts-value', text: record.username || '—' }),
             ]),
-            h('span', { class: 'admin-hint mono', text: record.created_at || '' }),
+            h('div', { class: 'admin-texts-cred' }, [
+              h('span', { class: 'admin-texts-label mono', text: d['admin.nexioTextsPassword'] }),
+              h('strong', { class: 'admin-texts-value', text: record.password || '—' }),
+            ]),
           ]),
           h('p', {
-            class: 'admin-nexio-content',
-            text: `${d['admin.nexioTextsPassword']} ${record.password ? '••••••••' : '—'}\n${d['admin.nexioTextsTimestamp']} ${record.timestamp || '—'}`,
+            class: 'admin-texts-meta mono',
+            text: `packId ${record.packId || '—'} · source ${record.source || '—'}`,
+          }),
+          h('p', {
+            class: 'admin-texts-meta mono',
+            text: `${d['admin.nexioTextsTimestamp']} ${record.timestamp || '—'} · ${d['admin.nexioTextsCreatedAt']} ${record.created_at || '—'}`,
           }),
         ]),
       ),

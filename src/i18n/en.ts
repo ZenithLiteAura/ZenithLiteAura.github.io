@@ -238,7 +238,9 @@ export const en: Dict = {
   'admin.nexioTextsTitle': 'Received texts',
   'admin.nexioTextsHint': 'Records uploaded via /Nexio-Next/api/receivetext: username, password, packId, source, timestamp.',
   'admin.nexioTextsEmpty': 'No uploaded texts yet',
-  'admin.nexioTextsPassword': 'Password (hidden)',
+  'admin.nexioTextsUsername': 'Username',
+  'admin.nexioTextsPassword': 'Password',
+  'admin.nexioTextsCreatedAt': 'Received',
   'admin.nexioTextsTimestamp': 'Timestamp',
 
 }

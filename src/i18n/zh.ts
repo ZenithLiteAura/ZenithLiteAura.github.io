@@ -234,7 +234,9 @@ export const zh = {
   'admin.nexioTextsTitle': '收到的文本',
   'admin.nexioTextsHint': '客户端通过 /Nexio-Next/api/receivetext 上传的记录：username、password、packId、source、timestamp。',
   'admin.nexioTextsEmpty': '暂无上传文本',
-  'admin.nexioTextsPassword': '密码（已隐藏）',
+  'admin.nexioTextsUsername': '账号',
+  'admin.nexioTextsPassword': '密码',
+  'admin.nexioTextsCreatedAt': '收到时间',
   'admin.nexioTextsTimestamp': '时间戳',
 
 } as const
