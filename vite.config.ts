@@ -1,4 +1,4 @@
-﻿import { fileURLToPath } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import { apiDevServer } from './dev/api-dev-server.ts'
 
@@ -31,6 +31,7 @@ export default defineConfig({
     nexio: entry('./projects/nexio/index.html'),
         nexionext: entry('./projects/nexionext/index.html'),
     prism: entry('./projects/prism/index.html'),
+    stats: entry('./projects/stats/index.html'),
       },
     },
   },

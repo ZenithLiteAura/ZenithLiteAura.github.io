@@ -1,0 +1,203 @@
+/* ===================================================================
+   Nezo 匿名统计看板
+   与站点同一套语言：浅灰底 / 白卡片 / #3482ff 主色 / 20px 圆角 / 细线
+   =================================================================== */
+
+.st-top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 28px clamp(16px, 5vw, 56px) 12px;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.st-back {
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: 14px;
+  transition: color var(--dur-fast, 160ms) var(--ease-out, ease);
+}
+
+.st-back:hover {
+  color: var(--primary);
+}
+
+.st-title {
+  flex: 1;
+  margin: 0;
+  font-size: clamp(22px, 3vw, 30px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.st-refresh {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  padding: 8px 18px;
+  border-radius: var(--r-chip, 999px);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast, 160ms) var(--ease-out, ease),
+    transform var(--dur-fast, 160ms) var(--ease-out, ease);
+}
+
+.st-refresh:hover {
+  background: var(--press);
+}
+
+.st-refresh:active {
+  transform: scale(0.97);
+}
+
+.st-wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 8px clamp(16px, 5vw, 56px) 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* --------------------------- 数字卡 --------------------------- */
+
+.st-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.st-card {
+  background: var(--card);
+  border-radius: var(--r-card, 20px);
+  box-shadow: var(--shadow-card);
+  padding: 22px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-card__label {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.st-card__value {
+  font-size: clamp(30px, 4vw, 40px);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-card__hint {
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+/* --------------------------- 分布块 --------------------------- */
+
+.st-block {
+  background: var(--card);
+  border-radius: var(--r-card, 20px);
+  box-shadow: var(--shadow-card);
+  padding: 22px 24px 24px;
+}
+
+.st-block__title {
+  margin: 0 0 16px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.st-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.st-bars__row {
+  display: grid;
+  grid-template-columns: minmax(88px, 140px) 1fr 44px;
+  align-items: center;
+  gap: 12px;
+}
+
+.st-bars__name {
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-bars__track {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-container);
+  overflow: hidden;
+}
+
+.st-bars__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), var(--primary-strong));
+}
+
+.st-bars__count {
+  font-size: 12.5px;
+  color: var(--text);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.st-link {
+  display: inline-block;
+  margin-top: 12px;
+  color: var(--primary);
+  font-size: 13.5px;
+  text-decoration: none;
+}
+
+.st-notes {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-notes li {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 520px) {
+  .st-bars__row {
+    grid-template-columns: minmax(70px, 96px) 1fr 36px;
+    gap: 8px;
+  }
+}

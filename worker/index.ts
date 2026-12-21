@@ -5,6 +5,7 @@ import { isPublicContentPath } from '../src/content/content-shared'
 import { handleCapApi } from '../src/verify/cap-api'
 import { BEACON_PATH, handleBeacon } from '../src/verify/beacon-api'
 import { isCapApiPath } from '../src/verify/cap-shared'
+import { STATS_BEACON_PATH, STATS_SUMMARY_PATH, handleStatsBeacon, handleStatsSummary } from '../src/stats/stats-api'
 import { handleNexioApi, isNexioPath } from '../src/nexionext/nexio-api.ts'
 import type { ServerEnv } from '../src/server-shared'
 
@@ -44,6 +45,14 @@ export default {
     // Nexio Next 自建 API（/Nexio-Next/api/*）
     if (isNexioPath(pathname)) {
       return handleNexioApi(request, env)
+    }
+
+    // Nezo 匿名统计：beacon 公开（客户端上报），summary 需后台会话
+    if (pathname === STATS_BEACON_PATH) {
+      return handleStatsBeacon(request, env)
+    }
+    if (pathname === STATS_SUMMARY_PATH) {
+      return handleStatsSummary(request, env)
     }
 
     if (env.ASSETS) {
