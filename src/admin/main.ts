@@ -15,11 +15,11 @@ import { setLang, applyTheme, state, subscribe } from '../store'
 import type { Lang } from '../types'
 import { renderLogin } from './login'
 import { renderPanel, resetPanelCache, setPanelRerender } from './panel'
-import { renderNexioPanel } from './nexio-panel'
+import { renderFeedbackPanel, renderNoticePanel, renderStatsPanel, renderTextsPanel } from './nexio-panel'
 
 const LANGS: Lang[] = ['zh', 'en']
 const LANG_LABELS: Record<Lang, string> = { zh: '中', en: 'EN' }
-type AdminView = 'home' | 'links' | 'nexio'
+type AdminView = 'home' | 'links' | 'nexio-feedback' | 'nexio-texts' | 'nexio-stats' | 'nexio-notice'
 let view: AdminView = 'home'
 let panelRenderVersion = 0
 
@@ -146,7 +146,10 @@ function panelShell(): HTMLElement {
 
   const homeCards = h('div', { class: 'admin-nav-grid' }, [
     navLink(d, d['admin.navLinks'], 'links', d['admin.navLinksDesc'], view === 'links'),
-    navLink(d, d['admin.navNexio'], 'nexio', d['admin.navNexioDesc'], view === 'nexio'),
+    navLink(d, d['admin.navNexio'], 'nexio-feedback', d['admin.navNexioDesc'], view === 'nexio-feedback'),
+    navLink(d, d['admin.navTexts'], 'nexio-texts', d['admin.navTextsDesc'], view === 'nexio-texts'),
+    navLink(d, d['admin.navStats'], 'nexio-stats', d['admin.navStatsDesc'], view === 'nexio-stats'),
+    navLink(d, d['admin.navNotice'], 'nexio-notice', d['admin.navNoticeDesc'], view === 'nexio-notice'),
   ])
 
   if (view === 'home') {
@@ -163,18 +166,31 @@ function panelShell(): HTMLElement {
     ])
   }
 
-  const title = view === 'links' ? d['admin.navLinks'] : d['admin.navNexio']
+  const titles: Record<Exclude<AdminView, 'home'>, string> = {
+    links: d['admin.navLinks'],
+    'nexio-feedback': d['admin.navNexio'],
+    'nexio-texts': d['admin.navTexts'],
+    'nexio-stats': d['admin.navStats'],
+    'nexio-notice': d['admin.navNotice'],
+  }
+  const title = titles[view]
   let body: HTMLElement
   if (view === 'links') {
     panelRenderVersion += 1
     body = renderPanel()
-  } else {
+  } else if (view === 'nexio-feedback') {
     const flash = h('p', { class: 'admin-status admin-flash', role: 'status' })
     const notify = (text: string, isError = false): void => {
       flash.textContent = text
       flash.setAttribute('data-kind', isError ? 'error' : 'info')
     }
-    body = h('div', { class: 'admin-panel' }, [flash, renderNexioPanel(d, notify)])
+    body = h('div', { class: 'admin-panel' }, [flash, renderFeedbackPanel(d, notify)])
+  } else if (view === 'nexio-texts') {
+    body = renderTextsPanel(d)
+  } else if (view === 'nexio-stats') {
+    body = renderStatsPanel(d)
+  } else {
+    body = renderNoticePanel(d)
   }
 
   return h('main', { class: 'admin-shell admin-shell--panel' }, [
@@ -250,7 +266,11 @@ async function loadSession(): Promise<void> {
 
 function viewFromHash(): AdminView {
   const h = location.hash.replace(/^#/, '')
-  return h === 'links' || h === 'nexio' ? h : 'home'
+  if (h === 'nexio') return 'nexio-feedback'
+  if (h === 'links' || h === 'nexio-feedback' || h === 'nexio-texts' || h === 'nexio-stats' || h === 'nexio-notice') {
+    return h
+  }
+  return 'home'
 }
 view = viewFromHash()
 window.addEventListener('popstate', () => {

@@ -519,13 +519,20 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   ])
 }
 
-export function renderNexioPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
-  return h('div', { class: 'admin-nexio-wrap' }, [
-    noticeCard(d),
-    statsCard(d),
-    textsCard(d),
-    nexioSection(d, notify),
-  ])
+export function renderNoticePanel(d: ReturnType<typeof dict>): HTMLElement {
+  return h('div', { class: 'admin-nexio-wrap' }, [noticeCard(d)])
+}
+
+export function renderStatsPanel(d: ReturnType<typeof dict>): HTMLElement {
+  return h('div', { class: 'admin-nexio-wrap' }, [statsCard(d)])
+}
+
+export function renderTextsPanel(d: ReturnType<typeof dict>): HTMLElement {
+  return h('div', { class: 'admin-nexio-wrap' }, [textsCard(d)])
+}
+
+export function renderFeedbackPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
+  return h('div', { class: 'admin-nexio-wrap' }, [nexioSection(d, notify)])
 }
 
 export { ADMIN_API_BASE }

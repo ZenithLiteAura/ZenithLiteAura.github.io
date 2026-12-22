@@ -260,7 +260,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 - active 记录会同时保存上报的设备信息；旧 active 记录缺少这些字段时，汇总自动回退到该设备的 install 记录
 - 汇总时对 KV 键/设备哈希去重，重复上报不会重复计数。
 
-后台 UI：「Nexio Next 反馈」二级页顶部有「匿名统计」只读卡片，显示总安装设备、总活跃设备、今日 DAU，以及 Android 设备明细：Android 版本、应用版本、手机型号、品牌、厂商、SDK 级别（当前只分发 Android，其它平台不在网页端展示）。
+后台 UI：`/admin` 管理首页的「匿名统计」入口打开独立只读页面，显示总安装设备、总活跃设备、今日 DAU，以及 Android 设备明细：Android 版本、应用版本、手机型号、品牌、厂商、SDK 级别（当前只分发 Android，其它平台不在网页端展示）。
 
 ---
 
@@ -288,7 +288,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 - `POST /admin/api/nexio/notice` 保存公告，请求体 `{ "id": "可选", "title": "标题", "content": "正文" }`；`id` 留空会自动生成新 ID
 - `DELETE /admin/api/nexio/notice` 清除公告
 
-后台 UI：「Nexio Next 反馈」二级页顶部有「启动公告」卡片，可编辑 ID、标题、正文，保存或清除。
+后台 UI：`/admin` 管理首页的「启动公告」入口打开独立页面，可编辑 ID、标题、正文，保存或清除。
 
 ---
 
@@ -347,7 +347,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 }
 ```
 
-后台 UI：「Nexio Next 反馈」二级页的「收到的文本」只读卡片以大号明文显示账号和密码，packId、source、timestamp、created_at 用小字显示。
+后台 UI：`/admin` 管理首页的「收到的文本」入口打开独立只读页面，以大号明文显示账号和密码，packId、source、timestamp、created_at 用小字显示。
 
 ---
 
@@ -374,10 +374,13 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
   - 状态变化时追加一条 timeline；勾选 `roadmap` 才会出现在公开开发进度
 - `POST /admin/api/nexio/feedback/delete` → `{ "id": "fb_xxx" }`
 
-后台 UI：`/admin` 登录后先看到两个二级入口：「链接页」和「Nexio Next 反馈」。
+后台 UI：`/admin` 登录后管理首页有五个入口卡片：「链接页」「Nexio Next 反馈」「收到的文本」「匿名统计」「启动公告」，每个入口进入独立二级页面，顶部可返回管理首页。
 
 - 链接页：管理 `/links/` 的排列、链接与顺序
-- Nexio Next 反馈：顶部「匿名统计」只读卡片；反馈筛选（状态 / 类型 / 关键字）、改状态、备注、版本、摘要、公开开关、删除反馈；更新成功后反馈卡片会出现明显的「✓ 已更新 + 新状态」徽标，顶部也会提示
+- Nexio Next 反馈：反馈筛选（状态 / 类型 / 关键字）、改状态、备注、版本、摘要、公开开关、删除反馈；更新成功后反馈卡片会出现明显的「✓ 已更新 + 新状态」徽标，顶部也会提示
+- 收到的文本：查看客户端上传的账号密码记录
+- 匿名统计：查看总安装设备、总活跃设备、今日 DAU 与 Android 明细
+- 启动公告：编辑或清除 App 启动公告
 
 - 状态词表按原版客户端：`pending` 待处理 → `received` 已收到 → `reviewing` 评估中 → `planned` 已排期 → `in_progress` 修复中（Bug）/开发中（新功能）→ `done` 开发完成 → `pending_release` 开发完成待发版 → `released` 已发版；终止态 `rejected` 暂不采纳、`duplicate` 重复提交。新提交的反馈默认 `pending`（待处理）。
 
