@@ -357,15 +357,36 @@ server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
 server.headersTimeout = HEADERS_TIMEOUT_MS
 server.requestTimeout = REQUEST_TIMEOUT_MS
 
-// 每小时清一次过期键（Cloudflare KV 自动过期，SQLite 需要自己收）
-const purgeTimer = setInterval(() => {
+/*
+ * 过期键清理。
+ *
+ * Cloudflare KV 自己会回收过期键，SQLite 不会 —— 所以这里自己收。原来只在启动后
+ * 每小时跑一次，导致两个问题：重启会重置计时（本服务重启较频繁时永远等不到）、
+ * 而且过期键会一直占着空间（实测积压了 31 个 cap:nonce / captoken / 限流键）。
+ *
+ * 现在改为：
+ *   1) 进程启动后立即清理一次；
+ *   2) 每 10 分钟清理一次（成本极低：一条带索引的 DELETE）；
+ *   3) 失败时打日志，不让异常把定时器带崩。
+ */
+const PURGE_INTERVAL_MS = 10 * 60 * 1000
+
+function purgeExpiredKeys() {
   try {
     const removed = kv.purgeExpired()
     if (removed > 0) console.log(`[kv] purged ${removed} expired keys`)
+    return removed
   } catch (error) {
     console.error('[kv] purge failed', error)
+    return 0
   }
-}, 60 * 60 * 1000)
+}
+
+// 启动即清一次（把停机/重启期间积压的过期键收掉）
+const bootPurged = purgeExpiredKeys()
+if (bootPurged > 0) console.log(`[kv] boot purge removed ${bootPurged} expired keys`)
+
+const purgeTimer = setInterval(purgeExpiredKeys, PURGE_INTERVAL_MS)
 purgeTimer.unref()
 
 server.listen(PORT, HOST, () => {
