@@ -46,11 +46,9 @@ zenithliteaura.site {
 	}
 
 	log {
-		output file /var/log/caddy/zenithliteaura.log {
-			roll_size 10mb
-			roll_keep 5
-		}
-		# 不记录后台与上传接口的查询串，避免把口令类参数写进日志
+		# 交给 systemd journal（journalctl -u caddy），由 systemd 负责轮转，
+		# 不需要额外的日志文件权限；Caddy 以 caddy 用户运行，journal 一定可写。
+		output stderr
 		format json
 	}
 }
