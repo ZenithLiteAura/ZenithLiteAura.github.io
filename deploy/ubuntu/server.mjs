@@ -114,10 +114,21 @@ const env = {
 
 /* ------------------------------ 静态资源 ------------------------------ */
 
-/** 带内容哈希的构建产物可以长期缓存；其余（HTML、json、txt）一律协商缓存。 */
+/**
+ * 按资源类型给 Cache-Control。
+ *
+ * - /assets/ 下带内容哈希的构建产物：文件名随内容变，可以永久缓存（immutable）。
+ * - 图片/图标：文件名不带哈希，但内容基本不变，缓存 7 天；过期后浏览器会用 ETag
+ *   发一次 IF-NONE-MATCH，命中就只回 304。要立刻更新某张图，改文件名或加 ?v= 查询串。
+ * - HTML / JSON / txt：内容可能随发布变化（HTML 里引用的哈希文件名每次构建都会变），
+ *   保持 max-age=0 + must-revalidate，每次用 ETag 协商，避免旧 HTML 指向已不存在的旧资源。
+ */
 function cacheControl(pathname) {
   if (/^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|png|jpe?g|webp|gif|svg)$/.test(pathname)) {
     return 'public, max-age=31536000, immutable'
+  }
+  if (/\.(png|jpe?g|webp|gif|svg|ico)$/i.test(pathname)) {
+    return 'public, max-age=604800, must-revalidate'
   }
   return 'public, max-age=0, must-revalidate'
 }
