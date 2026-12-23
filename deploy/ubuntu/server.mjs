@@ -79,27 +79,8 @@ const MIME = {
 
 const load = (relative) => import(pathToFileURL(join(REPO_ROOT, relative)).href)
 
-const [
-  { handleAdminApi },
-  { isAdminApiPath },
-  { handlePublicContent },
-  { isPublicContentPath },
-  { handleCapApi },
-  { isCapApiPath },
-  { BEACON_PATH, handleBeacon },
-  { handleNexioApi, isNexioPath },
-  { STATS_BEACON_PATH, STATS_SUMMARY_PATH, handleStatsBeacon, handleStatsSummary },
-] = await Promise.all([
-  load('src/admin/admin-api.ts'),
-  load('src/admin/admin-shared.ts'),
-  load('src/content/content-api.ts'),
-  load('src/content/content-shared.ts'),
-  load('src/verify/cap-api.ts'),
-  load('src/verify/cap-shared.ts'),
-  load('src/verify/beacon-api.ts'),
-  load('src/nexionext/nexio-api.ts'),
-  load('src/stats/stats-api.ts'),
-])
+// API 路由与 Cloudflare Worker、本地 dev 共用同一份 src/router.ts
+const { handleApiRequest } = await load('src/router.ts')
 
 const kv = new SqliteKv(DB_PATH)
 
@@ -281,16 +262,7 @@ async function writeResponse(res, response) {
 
 async function route(req, res, pathname, search, body) {
   const request = buildRequest(req, pathname, search, body)
-
-  if (isAdminApiPath(pathname)) return handleAdminApi(request, env)
-  if (isPublicContentPath(pathname)) return handlePublicContent(env)
-  if (pathname === BEACON_PATH) return handleBeacon(request)
-  if (isCapApiPath(pathname)) return handleCapApi(request, env)
-  if (isNexioPath(pathname)) return handleNexioApi(request, env)
-  if (pathname === STATS_BEACON_PATH) return handleStatsBeacon(request, env)
-  if (pathname === STATS_SUMMARY_PATH) return handleStatsSummary(request, env)
-
-  return null
+  return handleApiRequest(request, env)
 }
 
 const server = createServer((req, res) => {

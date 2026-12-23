@@ -37,7 +37,6 @@ const NOTICE_KEY = 'nexio-next:notice'
 const NOTICE_TITLE_MAX = 100
 const NOTICE_CONTENT_MAX = 4000
 const TEXT_PREFIX = 'nexio-next:text:'
-const TEXT_INDEX_KEY = 'nexio-next:texts'
 const TEXT_BODY_LIMIT = 64 * 1024
 const TEXT_USERNAME_MAX = 128
 const TEXT_PASSWORD_MAX = 256
@@ -373,21 +372,6 @@ async function removeIndex(kv: KvStore, key: string, id: string): Promise<void> 
   }
 }
 
-async function readIndexIds(kv: KvStore, keys: string[]): Promise<string[]> {
-  const ids = new Set<string>()
-  for (const key of keys) {
-    const raw = await kv.get(key)
-    if (!raw) continue
-    try {
-      const list = JSON.parse(raw) as string[]
-      if (Array.isArray(list)) for (const id of list) if (typeof id === 'string') ids.add(id)
-    } catch {
-      /* ignore */
-    }
-  }
-  return [...ids]
-}
-
 async function submitFeedback(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
@@ -433,6 +417,7 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
     locale: asString(raw.locale, 20),
   }
   await kv.put(`nexio-next:fb:${id}`, JSON.stringify(record))
+  // 以下 doc/all/dev/mail 索引仅为兼容旧版本保留写入，读取已改为直接查询 `nexio-next:fb:` 主键。
   await kv.put(`nexio-next:doc:${id}`, '1')
   await addIndex(kv, 'nexio-next:all', id)
   await addIndex(kv, `nexio-next:dev:${hashKey(deviceId)}`, id)
@@ -440,38 +425,37 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
   return json({ id }, 201)
 }
 
+/**
+ * 列出全部反馈主键（`nexio-next:fb:*`）。
+ *
+ * 为什么不再读 `nexio-next:all` / `doc:*` / `dev:*` / `mail:*` 二级索引：
+ * 正文键 `fb:<id>` 是一次原子 `put`，而数组型二级索引是「读-改-写」的非原子操作，
+ * 并发写入或中途失败会让索引与正文不一致（出现孤儿 id 或漏掉记录）。
+ * 直接按前缀列主键：SQLite 本地查询走主键索引（毫秒级），结果永远与正文一致。
+ *
+ * 保留旧的索引键写入（上方 submitFeedback 未删）以便回滚到旧代码时索引依然可用。
+ */
 async function listFeedbackKeys(kv: NonNullable<Env['ADMIN_KV']>): Promise<string[]> {
-  // 先用单个 all 索引键（写入即可读）；没有再回退到 KV list。
-  const allRaw = await kv.get('nexio-next:all')
-  if (allRaw) {
+  if (!kv.list) return []
+  const names = await listKvKeys(kv, 'nexio-next:fb:')
+  // 去重并按字符串排序，保证结果稳定
+  return [...new Set(names)].sort()
+}
+
+/** 从反馈记录列表里按「正文主键」批量读取并解析（跳过损坏 JSON）。 */
+async function readRecordsByPrefix<T>(kv: NonNullable<Env['ADMIN_KV']>, prefix: string): Promise<T[]> {
+  const keys = await listKvKeys(kv, prefix)
+  const out: T[] = []
+  for (const key of [...new Set(keys)].sort()) {
+    const raw = await kv.get(key)
+    if (!raw) continue
     try {
-      const ids = JSON.parse(allRaw) as string[]
-      if (Array.isArray(ids) && ids.length) return ids.map((id) => 'nexio-next:fb:' + id)
-    } catch { /* fall through */ }
-  }
-  // 每次创建反馈都会写一个独立索引键（doc:<id>），避免依赖 KV list 的最终一致性。
-  const names: string[] = []
-  if (!kv.list) return names
-  let cursor: string | undefined
-  for (let pageNo = 0; pageNo < 50; pageNo += 1) {
-    const page = await kv.list({ prefix: 'nexio-next:doc:', limit: 200, cursor })
-    for (const key of page.keys) {
-      const id = key.name.slice('nexio-next:doc:'.length)
-      if (id) names.push('nexio-next:fb:' + id)
-    }
-    if (page.list_complete || !page.cursor) break
-    cursor = page.cursor
-  }
-  if (names.length === 0 && kv.list) {
-    // 兼容升级前已存在的旧记录
-    for (let pageNo = 0; pageNo < 50; pageNo += 1) {
-      const page = await kv.list({ prefix: 'nexio-next:fb:', limit: 200, cursor })
-      for (const key of page.keys) names.push(key.name)
-      if (page.list_complete || !page.cursor) break
-      cursor = page.cursor
+      out.push(JSON.parse(raw) as T)
+    } catch {
+      /* 跳过损坏记录 */
     }
   }
-  return names
+  return out
 }
 
 async function mineFeedback(request: Request, env: Env): Promise<Response> {
@@ -482,26 +466,15 @@ async function mineFeedback(request: Request, env: Env): Promise<Response> {
   if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
   const email = (url.searchParams.get('email') ?? '').trim().toLowerCase()
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 100))
-  const indexKeys = [`nexio-next:dev:${hashKey(deviceId)}`]
-  if (email) indexKeys.push(`nexio-next:mail:${hashKey(email)}`)
-  let ids = await readIndexIds(kv, indexKeys)
-  if (ids.length === 0) {
-    // 兼容升级前的老记录（或索引尚未建立）
-    const names = await listFeedbackKeys(kv)
-    ids = names.map((n) => n.slice('nexio-next:fb:'.length))
-  }
+
+  const allRecords = await readRecordsByPrefix<FeedbackRecord>(kv, 'nexio-next:fb:')
   const records: FeedbackRecord[] = []
-  for (const id of ids) {
-    const raw = await kv.get(`nexio-next:fb:${id}`)
-    if (!raw) continue
-    try {
-      const record = JSON.parse(raw) as FeedbackRecord
-      if (record.device_id === deviceId || (email && record.email.toLowerCase() === email)) records.push(record)
-    } catch {
-      /* 跳过损坏记录 */
-    }
+  for (const record of allRecords) {
+    if (!record || typeof record.id !== 'string') continue
+    const recEmail = typeof record.email === 'string' ? record.email.toLowerCase() : ''
+    if (record.device_id === deviceId || (email && recEmail === email)) records.push(record)
   }
-  records.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+  records.sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))
   return json({ records: records.slice(0, limit).map((r) => feedbackPublic(r)) })
 }
 
@@ -541,24 +514,11 @@ async function roadmapFeedback(request: Request, env: Env): Promise<Response> {
   if (type && !APPROVED_TYPES.has(type)) return errorResponse(400, 'type 只能是 bug 或 feature')
   const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 10))
-  const rawIds = await kv.get('nexio-next:roadmap')
-  let ids: string[] = []
-  if (rawIds) { try { const arr = JSON.parse(rawIds); if (Array.isArray(arr)) ids = arr.filter((x) => typeof x === 'string') } catch { /* ignore */ } }
-  if (!ids.length) {
-    const names = await listFeedbackKeys(kv)
-    ids = names.map((n) => n.slice('nexio-next:fb:'.length))
-  }
-  const records: FeedbackRecord[] = []
-  for (const id of ids) {
-    const raw = await kv.get(`nexio-next:fb:${id}`)
-    if (!raw) continue
-    try {
-      const record = JSON.parse(raw) as FeedbackRecord
-      if (!record.roadmap) continue
-      if (type && record.type !== type) continue
-      records.push(record)
-    } catch { /* skip */ }
-  }
+  const allRecords = await readRecordsByPrefix<FeedbackRecord>(kv, 'nexio-next:fb:')
+  const records = allRecords.filter((record) => {
+    if (!record || typeof record.id !== 'string' || !record.roadmap) return false
+    return !type || record.type === type
+  })
   records.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
   return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, false)), has_more: offset + limit < records.length })
 }
@@ -727,7 +687,8 @@ async function receiveText(request: Request, env: Env): Promise<Response> {
     created_at: new Date().toISOString(),
   }
   await kv.put(`${TEXT_PREFIX}${id}`, JSON.stringify(record))
-  await addIndex(kv, TEXT_INDEX_KEY, id)
+  // 不再维护 nexio-next:texts 数组索引：数组「读-改-写」非原子，并发上传时会丢 id 导致漏显示。
+  // 后台列表直接按 `nexio-next:text:` 前缀列主键（正文是原子写入，永远不会不一致）。
   return json({ ok: true, id })
 }
 
@@ -737,31 +698,18 @@ async function adminListTexts(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
 
-  let ids = await readIndexIds(kv, [TEXT_INDEX_KEY])
-  if (ids.length === 0) {
-    const keys = await listKvKeys(kv, TEXT_PREFIX)
-    ids = keys.map((key) => key.slice(TEXT_PREFIX.length)).filter(Boolean)
-  }
-
   const records: TextRecord[] = []
-  for (const id of ids) {
-    const raw = await kv.get(`${TEXT_PREFIX}${id}`)
-    if (!raw) continue
-    try {
-      const record = JSON.parse(raw) as Partial<TextRecord>
-      if (typeof record.id !== 'string' || !record.id) continue
-      records.push({
-        id: record.id,
-        username: typeof record.username === 'string' ? record.username : '',
-        password: typeof record.password === 'string' ? record.password : '',
-        packId: typeof record.packId === 'string' ? record.packId : '',
-        source: typeof record.source === 'string' ? record.source : '',
-        timestamp: typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? record.timestamp : 0,
-        created_at: typeof record.created_at === 'string' ? record.created_at : '',
-      })
-    } catch {
-      /* 跳过损坏记录 */
-    }
+  for (const record of await readRecordsByPrefix<Partial<TextRecord>>(kv, TEXT_PREFIX)) {
+    if (!record || typeof record.id !== 'string' || !record.id) continue
+    records.push({
+      id: record.id,
+      username: typeof record.username === 'string' ? record.username : '',
+      password: typeof record.password === 'string' ? record.password : '',
+      packId: typeof record.packId === 'string' ? record.packId : '',
+      source: typeof record.source === 'string' ? record.source : '',
+      timestamp: typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? record.timestamp : 0,
+      created_at: typeof record.created_at === 'string' ? record.created_at : '',
+    })
   }
   records.sort((a, b) => b.created_at.localeCompare(a.created_at))
   return json({ records: records.slice(0, limit) })

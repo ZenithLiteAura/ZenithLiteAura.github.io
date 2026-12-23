@@ -41,15 +41,17 @@ type LoadResult =
   | { kind: 'error' }
 
 /**
- * 依次尝试的接口地址。
+ * 数据接口地址（按当前页面所在域名选择）。
  *
- * 自定义域 zenithliteaura.site 目前会被 Cloudflare 的访问策略整站拦截（403），
- * 因此相对路径失败时回落到 workers.dev 直连（接口已开 CORS，允许跨域读聚合计数）。
+ * 背景：站点已迁移到 VPS（zenithliteaura.site 直连 VPS + SQLite），
+ * Cloudflare Worker 上的 KV 是迁移时的旧快照，之后不再更新，因此不再回退到 workers.dev。
+ *
+ * - 同源页面（含本地开发）直接用相对路径 `/api/stats/summary`。
+ * - 纯静态镜像（如 GitHub Pages `zenithliteaura.github.io`，自身没有后端）相对路径会 404，
+ *   此时回退到主站的公开接口（`/api/stats/summary` 带 `access-control-allow-origin: *`，允许跨域读取）。
  */
-const ENDPOINTS = [
-  '/api/stats/summary',
-  'https://zenithliteaura-github-io.zenithliteaura.workers.dev/api/stats/summary',
-]
+const PRIMARY_URL = '/api/stats/summary'
+const MIRROR_FALLBACK_URL = 'https://zenithliteaura.site/api/stats/summary'
 
 async function tryFetch(url: string): Promise<Summary | null> {
   try {
@@ -66,10 +68,15 @@ async function tryFetch(url: string): Promise<Summary | null> {
 }
 
 async function loadSummary(): Promise<LoadResult> {
-  for (const url of ENDPOINTS) {
-    const data = await tryFetch(url)
-    if (data) return { kind: 'ok', data }
+  const first = await tryFetch(PRIMARY_URL)
+  if (first) return { kind: 'ok', data: first }
+
+  // 主路径失败时（例如页面托管在 GitHub Pages 纯静态镜像上），回退到主站接口
+  if (location.origin !== new URL(MIRROR_FALLBACK_URL).origin) {
+    const fallback = await tryFetch(MIRROR_FALLBACK_URL)
+    if (fallback) return { kind: 'ok', data: fallback }
   }
+
   return { kind: 'error' }
 }
 

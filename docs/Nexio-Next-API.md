@@ -325,7 +325,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 存储与隐私：
 
 - KV 键 `nexio-next:text:<id>` 保存 `{ id, username, password, packId, source, timestamp, created_at }`
-- 索引键 `nexio-next:texts` 保存记录 ID 列表，后台按新到旧展示
+- 后台直接按前缀 `nexio-next:text:` 查询正文主键并按新到旧展示（`nexio-next:texts` 数组索引已停止写入，兼容保留在库中的历史值）
 - 限流：每 IP 每 10 分钟 60 次，超限 429 JSON；限流键使用独立前缀 `nexio-next:rl:receivetext:*`，IP 先做 SHA-256 哈希
 - 不保存明文 IP、User-Agent，不记录原始请求日志；后台列表中的账号和密码在网页端明文显示
 
@@ -396,7 +396,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
   - `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>`
   - `nexio-next:notice`（启动公告 JSON）
   - `nexio-next:text:<id>`（客户端上传记录 JSON：username/password/packId/source/timestamp）
-  - `nexio-next:texts`（上传文本 ID 索引）
+  - `nexio-next:texts`（旧版上传文本 ID 索引，兼容保留，不再读写）
   - `nexio-next:rl:<scope>:<bucket>:<ipOrHash>`（限流；stats-report 使用哈希后的 IP）
 - 不调用、不代理 `nexioschedule.icu`
 - 不实现登录/Token/`X-Nexio-Key`（可忽略该头）

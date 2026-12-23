@@ -1,13 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
 import type { Plugin } from 'vite'
-import { handleAdminApi } from '../src/admin/admin-api.ts'
-import { isAdminApiPath } from '../src/admin/admin-shared.ts'
-import { handlePublicContent } from '../src/content/content-api.ts'
-import { isPublicContentPath } from '../src/content/content-shared.ts'
-import { handleCapApi } from '../src/verify/cap-api.ts'
-import { isCapApiPath } from '../src/verify/cap-shared.ts'
-import { handleNexioApi, isNexioPath } from '../src/nexionext/nexio-api.ts'
+import { handleApiRequest, isApiPath } from '../src/router.ts'
 import type { KvStore, ServerEnv } from '../src/server-shared.ts'
 
 /**
@@ -123,11 +117,7 @@ export function apiDevServer(): Plugin {
 
       server.middlewares.use((req, res, next) => {
         const pathname = (req.url ?? '').split('?')[0]
-        const isCap = isCapApiPath(pathname)
-        const isAdmin = isAdminApiPath(pathname)
-        const isContent = isPublicContentPath(pathname)
-        const isNexio = isNexioPath(pathname)
-        if (!isCap && !isAdmin && !isContent && !isNexio) {
+        if (!isApiPath(pathname)) {
           next()
           return
         }
@@ -151,13 +141,9 @@ export function apiDevServer(): Plugin {
               body: body ? new Uint8Array(body) : undefined,
             })
 
-            const response = isAdmin
-              ? await handleAdminApi(request, env)
-              : isNexio
-                ? await handleNexioApi(request, env)
-                : isContent
-                  ? await handlePublicContent(env)
-                  : await handleCapApi(request, env)
+            const response =
+              (await handleApiRequest(request, env)) ??
+              new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } })
 
             res.statusCode = response.status
             response.headers.forEach((value, key) => res.setHeader(key, value))
