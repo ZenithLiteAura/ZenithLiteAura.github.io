@@ -15,6 +15,9 @@ Description=ZenithLiteAura site (Node + SQLite)
 Documentation=https://github.com/ZenithLiteAura/ZenithLiteAura.github.io
 After=network-online.target
 Wants=network-online.target
+# 启动失败时不要无限重试刷日志（这两个键属于 [Unit] 段）
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -37,9 +40,6 @@ ExecStart=/usr/bin/node /srv/zenithliteaura/app/deploy/ubuntu/server.mjs
 
 Restart=always
 RestartSec=3
-# 启动失败时不要无限重试刷日志
-StartLimitIntervalSec=60
-StartLimitBurst=5
 
 # 优雅退出：server.mjs 收到 SIGTERM 会关连接、关 SQLite
 KillSignal=SIGTERM

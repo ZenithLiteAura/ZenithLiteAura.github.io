@@ -17,19 +17,24 @@ zenithliteaura.site, www.zenithliteaura.site {
 		max_size 8MB
 	}
 
+	# 后台与接口不缓存（named matcher 必须定义在站点块层级，
+	# 放在 reverse_proxy 块里会被当成响应匹配器而解析失败）
+	@api {
+		path /admin/api/* /verify/cap/* /verify/api/* /Nexio-Next/api/* /api/stats/* /content.json /healthz
+	}
+	header @api Cache-Control "no-store"
+
 	# 静态资源与 API 全部交给 Node 宿主：
 	# 它自己会区分 API 路由与 dist/ 静态文件，并负责 ETag / 304 / 长缓存头。
+	#
+	# Caddy 的 reverse_proxy 默认就会设置 X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host，
+	# 并会剔除客户端伪造的同名头（trusted_proxies 未配置时），所以不需要再手动 header_up。
 	reverse_proxy 127.0.0.1:8787 {
-		header_up X-Real-IP {remote_host}
-		header_up X-Forwarded-Proto {scheme}
-		# Caddy 默认已设置 X-Forwarded-For；这里显式覆盖为单跳，避免客户端伪造
-		header_up X-Forwarded-For {remote_host}
-
-		# 后台与接口不缓存
-		@api {
-			path /admin/api/* /verify/cap/* /verify/api/* /Nexio-Next/api/* /api/stats/* /content.json
+		# Node 宿主自己处理超时与大小限制，这里只设连接层面的兜底
+		transport http {
+			read_timeout 60s
+			write_timeout 60s
 		}
-		header @api Cache-Control "no-store"
 	}
 
 	# 安全响应头（只加在 HTML 上，避免干扰静态资源的缓存策略）
