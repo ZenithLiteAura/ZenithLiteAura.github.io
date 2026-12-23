@@ -1,0 +1,26 @@
+# 备份一次性任务（由 zenithliteaura-backup.timer 触发）
+# 部署位置：/etc/systemd/system/zenithliteaura-backup.service
+
+[Unit]
+Description=ZenithLiteAura SQLite backup (oneshot)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=zenithliteaura
+Group=zenithliteaura
+Environment=DB_PATH=/var/lib/zenithliteaura/kv.sqlite
+Environment=BACKUP_DIR=/var/backups/zenithliteaura
+Environment=KEEP_DAYS=14
+ExecStart=/usr/local/bin/zenithliteaura-backup.sh
+
+# 备份目录需要可写（备份脚本用 install -d 创建，所以预先给好权限）
+ReadWritePaths=/var/backups/zenithliteaura
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zenithliteaura-backup

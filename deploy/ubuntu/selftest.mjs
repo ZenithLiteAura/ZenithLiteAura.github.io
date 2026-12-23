@@ -1,0 +1,345 @@
+/**
+ * 迁移自检：在 Node + SQLite 宿主上跑完整业务闭环，确认与 Cloudflare Worker 行为一致。
+ *
+ * 用法（VPS 上部署完、或本机验证时）：
+ *   BASE_URL=http://127.0.0.1:8787 \
+ *   CAP_SECRET=... ADMIN_PASSWORD=... ADMIN_USERNAME=admin \
+ *   node deploy/ubuntu/selftest.mjs
+ *
+ * 只读线上环境时加 SKIP_WRITE=1（跳过会写入数据的用例）。
+ *
+ * 覆盖：Cap 验证码求解 + 一次性凭证、后台登录与限流、会话、内容覆盖读写、
+ * 启动公告、receivetext、Nexio 匿名统计、反馈全流程、分享口令、Nezo 统计、
+ * 鉴权与同源校验、静态资源（ETag/304/目录索引/路径穿越）、XFF 透传。
+ */
+
+import { createDecipheriv, createHash, createHmac } from 'node:crypto'
+
+const BASE = (process.env.BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '')
+const SECRET = process.env.CAP_SECRET || ''
+const PASSWORD = process.env.ADMIN_PASSWORD || ''
+const USERNAME = process.env.ADMIN_USERNAME || 'admin'
+const SKIP_WRITE = process.env.SKIP_WRITE === '1'
+
+let pass = 0
+let fail = 0
+const check = (name, ok, detail = '') => {
+  if (ok) {
+    pass += 1
+    console.log('PASS', name)
+  } else {
+    fail += 1
+    console.log('FAIL', name, String(detail).slice(0, 240))
+  }
+}
+const readJson = async (response) => {
+  const text = await response.text()
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+const call = (path, init = {}) => fetch(BASE + path, init)
+const post = (path, body, headers = {}) =>
+  call(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+
+/* ------------------------------ Cap 求解器 ------------------------------ */
+// capjs-core 的 package exports 不暴露 src/ 子路径，所以这里按它 index.js / prng.js /
+// crypto.js 的公开校验逻辑内联等价实现：
+//   salt   = prng(fnv1aResume(fnv1aResume(fnv1a(token), i+1), 'd') 派生的种子, size)
+//   target = prng(fnv1aResume(saltSeed, 'd'), difficulty)
+//   校验   = sha256(salt + n) 的前 difficulty 个十六进制位必须等于 target
+function fnv1a(str) {
+  let hash = 2166136261
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i)
+    hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24)
+  }
+  return hash >>> 0
+}
+function fnv1aResume(state, str) {
+  let h = state
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i)
+    h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)
+  }
+  return h >>> 0
+}
+function prngFromHash(initialHash, length) {
+  let state = initialHash
+  let result = ''
+  while (result.length < length) {
+    state ^= state << 13
+    state ^= state >>> 17
+    state ^= state << 5
+    state >>>= 0
+    result += state.toString(16).padStart(8, '0')
+  }
+  return result.substring(0, length)
+}
+
+/**
+ * 解开 challenge token 里的 instrumentation 元数据。
+ * 与 capjs-core 的 encryptGcm/decryptGcm 对齐：
+ *   key = HMAC-SHA256(secret, 'cap:enc-v1')，blob = base64url(iv[12] + tag[16] + ciphertext)
+ */
+function decryptInstruction(blob, secret) {
+  const raw = Buffer.from(blob, 'base64url')
+  const iv = raw.subarray(0, 12)
+  const tag = raw.subarray(12, 28)
+  const data = raw.subarray(28)
+  const key = createHmac('sha256', secret).update('cap:enc-v1').digest()
+  const decipher = createDecipheriv('aes-256-gcm', key, iv)
+  decipher.setAuthTag(tag)
+  return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8'))
+}
+
+// 与客户端 cap-widget 的工作量证明等价。
+function solve(token, c, size, difficulty) {
+  const solutions = new Array(c)
+  const tokenFnv = fnv1a(token)
+  for (let i = 0; i < c; i += 1) {
+    const saltSeed = fnv1aResume(tokenFnv, String(i + 1))
+    const targetSeed = fnv1aResume(saltSeed, 'd')
+    const salt = prngFromHash(saltSeed, size)
+    const target = prngFromHash(targetSeed, difficulty)
+    const fullBytes = Math.floor(difficulty / 2)
+    const want = Buffer.from(target.slice(0, fullBytes * 2), 'hex')
+    const nibble = difficulty % 2 ? parseInt(target[difficulty - 1], 16) : null
+    for (let n = 0; n < 2 ** 31; n += 1) {
+      const hash = createHash('sha256').update(salt + n).digest()
+      if (nibble === null) {
+        if (hash.subarray(0, fullBytes).equals(want)) {
+          solutions[i] = n
+          break
+        }
+      } else if (hash.subarray(0, fullBytes).equals(want) && hash[fullBytes] >> 4 === nibble) {
+        solutions[i] = n
+        break
+      }
+    }
+    if (solutions[i] === undefined) throw new Error(`cap solve timeout at ${i}`)
+  }
+  return solutions
+}
+
+const decodeJwtPayload = (token) =>
+  JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+
+/** 走完「challenge → 求解 → redeem」，返回一次性凭证。 */
+async function solveCap(scope = 'admin') {
+  const challenge = await readJson(await post(`/admin/api/cap/challenge`, {}))
+  const { c, s, d } = challenge.challenge
+  const solutions = solve(challenge.token, c, s, d)
+  const payload = decodeJwtPayload(challenge.token)
+  const meta = decryptInstruction(payload.ei, SECRET)
+  const state = {}
+  meta.vars.forEach((name, index) => {
+    state[name] = meta.expectedVals[index]
+  })
+  const redeemed = await readJson(
+    await post('/admin/api/cap/redeem', {
+      token: challenge.token,
+      solutions,
+      instr: { i: meta.id, state },
+    }),
+  )
+  return { challenge, redeemed, scope }
+}
+
+/* ------------------------------ 用例 ------------------------------ */
+
+async function main() {
+  // 0) 环境与健康检查
+  const health = await readJson(await call('/healthz'))
+  check('healthz', health?.ok === true, JSON.stringify(health))
+  if (!SECRET || !PASSWORD) {
+    console.log('\n缺少 CAP_SECRET / ADMIN_PASSWORD，后续登录相关用例跳过')
+  }
+
+  // 1) 公开只读接口
+  let body = await readJson(await call('/content.json'))
+  check('content.json 可读', typeof body === 'object' && body !== null && 'updatedAt' in body, JSON.stringify(body))
+  body = await readJson(await call('/Nexio-Next/api/notice'))
+  check('notice 公开可读', typeof body?.id === 'string', JSON.stringify(body))
+  body = await readJson(await call('/api/stats/summary'))
+  check('nezo summary 公开可读', body?.ok === true && typeof body.totalInstalls === 'number', JSON.stringify(body))
+  let response = await call('/Nexio-Next/api/receivetext')
+  check('receivetext 仅 POST', response.status === 405, response.status)
+  response = await call('/Nexio-Next/api/appreciations')
+  check('未实现接口 404', response.status === 404, response.status)
+  response = await call('/nope-404')
+  check('未知路径 404 text/plain', response.status === 404 && (response.headers.get('content-type') || '').includes('text/plain'), response.status)
+
+  // 2) 静态资源
+  const index = await call('/projects/stats/')
+  check('目录索引返回 HTML', index.status === 200 && (index.headers.get('content-type') || '').includes('text/html'), index.status)
+  const html = await index.text()
+  const assetMatch = html.match(/\/assets\/stats-[^"]+\.js/)
+  if (assetMatch) {
+    const asset = await call(assetMatch[0])
+    const etag = asset.headers.get('etag')
+    check('带哈希资源长缓存', asset.status === 200 && /immutable/.test(asset.headers.get('cache-control') || '') && !!etag, asset.headers.get('cache-control'))
+    const cached = await fetch(BASE + assetMatch[0], { headers: { 'if-none-match': etag } })
+    check('If-None-Match → 304', cached.status === 304, cached.status)
+  } else {
+    check('解析到带哈希资源', false, html.slice(0, 120))
+  }
+  response = await call('/..%2f..%2fpackage.json')
+  check('路径穿越被拦截', response.status === 404, response.status)
+  response = await call('/assets/does-not-exist.js')
+  check('缺失资源 404', response.status === 404, response.status)
+
+  if (!SECRET || !PASSWORD) {
+    console.log(`\nSUMMARY ${pass} passed, ${fail} failed（登录相关用例已跳过）`)
+    process.exitCode = fail ? 1 : 0
+    return
+  }
+
+  // 3) Cap + 登录 + 一次性凭证
+  const cap = await solveCap('admin')
+  check('cap/redeem 签发凭证', cap.redeemed?.success === true && !!cap.redeemed.token, JSON.stringify(cap.redeemed))
+  const login = await post('/admin/api/login', { username: USERNAME, password: PASSWORD, capToken: cap.redeemed?.token }, { origin: BASE })
+  const cookie = (login.headers.getSetCookie?.() ?? []).map((item) => item.split(';')[0]).join('; ')
+  check('登录成功并下发 HttpOnly 会话', login.status === 200 && cookie.includes('admin_session='), login.status + ' ' + (await login.clone().text()).slice(0, 120))
+  const authHeaders = { cookie, origin: BASE, 'content-type': 'application/json' }
+
+  const replay = await post('/admin/api/login', { username: USERNAME, password: PASSWORD, capToken: cap.redeemed?.token }, { origin: BASE })
+  check('Cap 凭证一次性（重放 401）', replay.status === 401, replay.status)
+
+  body = await readJson(await call('/admin/api/session', { headers: { cookie } }))
+  check('session 已认证', body?.authenticated === true && body.configured === true, JSON.stringify(body))
+
+  // 4) 鉴权与同源
+  response = await call('/admin/api/nexio/stats')
+  check('管理端未登录 401', response.status === 401, response.status)
+  response = await call('/admin/api/content', { method: 'PUT', headers: { 'content-type': 'application/json', origin: BASE }, body: JSON.stringify({ section: 'profile', data: {} }) })
+  check('内容写入未登录 401', response.status === 401, response.status)
+  response = await post('/admin/api/login', { username: USERNAME, password: 'wrong', capToken: 'x' }, { origin: 'https://evil.example' })
+  check('跨站登录 403', response.status === 403, response.status)
+
+  if (SKIP_WRITE) {
+    console.log(`\nSUMMARY ${pass} passed, ${fail} failed（SKIP_WRITE=1，写入用例已跳过）`)
+    process.exitCode = fail ? 1 : 0
+    return
+  }
+
+  // 5) 内容覆盖
+  const suffix = Date.now().toString(36)
+  response = await call('/admin/api/content', { method: 'PUT', headers: authHeaders, body: JSON.stringify({ section: 'profile', data: { login: `selftest-${suffix}`, skills: ['Node', 'SQLite'] } }) })
+  check('content PUT', response.status === 200, await response.clone().text())
+  body = await readJson(await call('/content.json'))
+  check('content.json 反映覆盖', body?.profile?.login === `selftest-${suffix}`, JSON.stringify(body).slice(0, 180))
+  response = await call('/admin/api/content?section=profile', { method: 'DELETE', headers: authHeaders })
+  check('content DELETE', response.status === 200, await response.clone().text())
+  body = await readJson(await call('/content.json'))
+  check('content.json 已恢复默认', !body?.profile, JSON.stringify(body).slice(0, 140))
+
+  // 6) 启动公告
+  body = await readJson(await call('/admin/api/nexio/notice', { method: 'POST', headers: authHeaders, body: JSON.stringify({ title: '自检公告', content: 'Node + SQLite' }) }))
+  const noticeId = body?.notice?.id
+  check('公告保存', !!noticeId, JSON.stringify(body).slice(0, 160))
+  body = await readJson(await call('/Nexio-Next/api/notice'))
+  check('公告公开可读', body?.id === noticeId && body.title === '自检公告', JSON.stringify(body))
+  response = await call('/admin/api/nexio/notice', { method: 'DELETE', headers: authHeaders })
+  check('公告清除', response.status === 200, await response.clone().text())
+
+  // 7) receivetext
+  body = await readJson(await post('/Nexio-Next/api/receivetext', { username: `selftest-${suffix}`, password: 'p@ss word', packId: 'hue_electricity', source: 'com.haooz.chedule.app', timestamp: Date.now() }))
+  const textId = body?.id
+  check('receivetext 200', body?.ok === true && /^txt_/.test(textId || ''), JSON.stringify(body))
+  body = await readJson(await call('/admin/api/nexio/texts?limit=50', { headers: { cookie } }))
+  check('后台可列出上传文本', body?.records?.some((row) => row.id === textId && row.username === `selftest-${suffix}` && row.password === 'p@ss word'), JSON.stringify(body).slice(0, 220))
+
+  // 8) Nexio 匿名统计
+  for (const device of [`selftest_a_${suffix}`, `selftest_b_${suffix}`]) {
+    for (const eventType of ['install', 'active']) {
+      await post('/Nexio-Next/api/stats/report', {
+        device_id: device,
+        event_type: eventType,
+        timestamp: Date.now(),
+        platform: 'android',
+        app_version: '0.0.0-selftest',
+        device_model: 'SELFTEST-MODEL',
+        brand: 'SELFTEST',
+        manufacturer: 'SELFTEST',
+        android_version: '99',
+        sdk_level: 99,
+      })
+    }
+  }
+  body = await readJson(await call('/admin/api/nexio/stats', { headers: { cookie } }))
+  check(
+    'Nexio 统计汇总',
+    body?.ok === true && body.android?.device_models?.['SELFTEST-MODEL']?.installs >= 2 && body.android?.android_versions?.['99']?.active >= 2,
+    JSON.stringify(body?.android ?? body).slice(0, 260),
+  )
+
+  // 9) 反馈全流程
+  body = await readJson(await post('/Nexio-Next/api/feedback', { device_id: `selftest_fb_${suffix}`, type: 'bug', title: '自检反馈', content: '验证 Node 宿主下反馈链路是否正常' }))
+  const feedbackId = body?.id
+  check('反馈提交', !!feedbackId, JSON.stringify(body))
+  body = await readJson(await call('/admin/api/nexio/feedback?kind=fb', { headers: { cookie } }))
+  check('后台反馈列表', body?.records?.some((row) => row.id === feedbackId), JSON.stringify(body).slice(0, 200))
+  body = await readJson(await call('/admin/api/nexio/feedback/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: feedbackId, status: 'in_progress', status_note: '自检', version: '0.0.0' }) }))
+  check('后台反馈改状态', body?.ok === true && body.record?.status === 'in_progress', JSON.stringify(body).slice(0, 200))
+  body = await readJson(await call('/Nexio-Next/api/feedback/roadmap'))
+  check('未公开时不进 roadmap', !body?.records?.some((row) => row.id === feedbackId), JSON.stringify(body).slice(0, 160))
+  body = await readJson(await call('/Nexio-Next/api/feedback/mine?device_id=' + `selftest_fb_${suffix}`))
+  check('客户端可查自己的反馈', body?.records?.some((row) => row.id === feedbackId), JSON.stringify(body).slice(0, 200))
+  response = await post('/Nexio-Next/api/feedback/delete', { id: feedbackId, device_id: 'other_device_xxxx' })
+  check('他人删除 403', response.status === 403, response.status)
+  response = await call('/admin/api/nexio/feedback/delete', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: feedbackId }) })
+  check('后台删除反馈', response.status === 200, await response.clone().text())
+
+  // 10) 分享口令
+  body = await readJson(await post('/Nexio-Next/api/share', { schedule_name: '自检课表', schedule_data: { courses: [{ name: '高数', note: '带计算器' }] } }))
+  const code = body?.code
+  check('分享创建', !!code && body.expires_in === 1800, JSON.stringify(body))
+  body = await readJson(await call('/Nexio-Next/api/share?code=' + code))
+  check('分享取回', body?.ok === true && body.schedule_name === '自检课表' && body.schedule_data?.courses?.[0]?.note === '带计算器', JSON.stringify(body).slice(0, 220))
+  body = await readJson(await call('/Nexio-Next/api/share?code=zzzzzzzzzzzz'))
+  check('不存在口令 404', typeof body?.error === 'string', JSON.stringify(body))
+
+  // 11) Nezo 匿名统计
+  body = await readJson(await post('/api/stats/beacon', { installId: `selftest-install-${suffix}`, appVersion: '0.0.0-selftest', androidVersion: '99', sdkInt: 99, deviceModel: 'SELFTEST', deviceBrand: 'SELFTEST', abi: 'arm64-v8a', locale: 'zh', isFirstReport: true }))
+  check('nezo beacon 首次安装', body?.ok === true && body.isNewInstall === true, JSON.stringify(body))
+  body = await readJson(await post('/api/stats/beacon', { installId: `selftest-install-${suffix}`, appVersion: '0.0.0-selftest', isFirstReport: false }))
+  check('nezo beacon 重复上报不重复计', body?.ok === true && body.isNewInstall === false, JSON.stringify(body))
+  body = await readJson(await call('/api/stats/summary'))
+  check('nezo 汇总含新机型', body?.ok === true && body.byModel?.['SELFTEST'] >= 1, JSON.stringify(body).slice(0, 220))
+  response = await call('/api/stats/beacon', { method: 'OPTIONS' })
+  check('nezo beacon CORS 预检 204', response.status === 204, response.status)
+
+  // 12) 限流（独立 IP，避免影响其它用例）
+  let limited = false
+  for (let i = 0; i < 61; i += 1) {
+    const attempt = await post('/Nexio-Next/api/receivetext', { username: 'rl', password: 'rl', packId: 'rl', source: 'rl', timestamp: Date.now() }, { 'x-forwarded-for': `203.0.113.${100 + (i % 1)}` })
+    if (attempt.status === 429) {
+      limited = true
+      break
+    }
+  }
+  check('receivetext 限流 429', limited)
+
+  // 13) 登出
+  response = await call('/admin/api/logout', { method: 'POST', headers: { cookie, origin: BASE } })
+  check('登出 200', response.status === 200, response.status)
+  // logout 是无状态设计：只下发 Max-Age=0 的清除 cookie，浏览器随之丢弃本地 cookie。
+  // 服务端 HMAC 令牌在有效期内仍然有效（线上 Cloudflare Worker 也是同一行为），
+  // 所以这里校验的是「清除 cookie 的形态」，而不是旧令牌被服务端吊销。
+  const cleared = (response.headers.getSetCookie?.() ?? []).find((item) => item.startsWith('admin_session='))
+  check('登出下发清除 cookie', !!cleared && /Max-Age=0/i.test(cleared) && /HttpOnly/i.test(cleared), cleared || '(none)')
+  const withoutCookie = await readJson(await call('/admin/api/session'))
+  check('不带 cookie 时视为未登录', withoutCookie?.authenticated === false, JSON.stringify(withoutCookie))
+
+  console.log(`\nSUMMARY ${pass} passed, ${fail} failed`)
+  process.exitCode = fail ? 1 : 0
+}
+
+await main()

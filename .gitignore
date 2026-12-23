@@ -6,3 +6,9 @@ dist/
 *.local
 .DS_Store
 Thumbs.db
+# 迁移演练产物与 KV 导出快照（可能含真实数据，绝不入库）
+.tmp-migrate/
+kv-export.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

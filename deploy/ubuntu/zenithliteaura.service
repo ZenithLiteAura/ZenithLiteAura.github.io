@@ -1,0 +1,69 @@
+# ZenithLiteAura 站点服务（Node + SQLite 宿主）
+# 部署位置：/etc/systemd/system/zenithliteaura.service
+#
+# 安装：
+#   sudo cp deploy/ubuntu/zenithliteaura.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now zenithliteaura
+#   systemctl status zenithliteaura
+#
+# 秘密（CAP_SECRET / ADMIN_PASSWORD 等）放在 /etc/zenithliteaura/env，
+# 权限 600，属主 zenithliteaura。模板见 deploy/ubuntu/env.example。
+
+[Unit]
+Description=ZenithLiteAura site (Node + SQLite)
+Documentation=https://github.com/ZenithLiteAura/ZenithLiteAura.github.io
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zenithliteaura
+Group=zenithliteaura
+
+# 源码与构建产物
+WorkingDirectory=/srv/zenithliteaura/app
+EnvironmentFile=/etc/zenithliteaura/env
+
+# 只监听回环地址：Caddy 在同一台机器上反代，Node 不直接暴露公网
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+Environment=TRUST_PROXY=1
+Environment=DIST_DIR=/srv/zenithliteaura/app/dist
+Environment=DB_PATH=/var/lib/zenithliteaura/kv.sqlite
+
+ExecStart=/usr/bin/node /srv/zenithliteaura/app/deploy/ubuntu/server.mjs
+
+Restart=always
+RestartSec=3
+# 启动失败时不要无限重试刷日志
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# 优雅退出：server.mjs 收到 SIGTERM 会关连接、关 SQLite
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# 日志
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zenithliteaura
+
+# 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+# 只允许写数据目录（SQLite + WAL）与运行时目录
+ReadWritePaths=/var/lib/zenithliteaura
+RuntimeDirectory=zenithliteaura
+
+[Install]
+WantedBy=multi-user.target
