@@ -327,6 +327,25 @@ const server = createServer((req, res) => {
 
 /* ------------------------------ 生命周期 ------------------------------ */
 
+/*
+ * keep-alive 空闲超时：Node 默认只有 5 秒，这对这个站点太短。
+ *
+ * 后台登录要过一次 Cap 工作量证明：客户端拿到 challenge 后要在浏览器里算十几到几十秒
+ * （移动设备更久），期间连接是空闲的。5 秒一到服务端就主动 FIN，浏览器随后把 redeem
+ * 请求发到一条已被关闭的连接上，表现为「网络错误 / 连接被重置」而不是任何业务报错。
+ *
+ * Caddy 在前面做反代时，upstream 侧连接同样受这个超时影响，所以调长是必要的。
+ * 65 秒高于常见反向代理与客户端的空闲上限（通常 60 秒），既不会让服务端去关
+ * 客户端还想复用的连接，也配合下面的 headersTimeout / requestTimeout 形成完整超时链。
+ */
+const KEEP_ALIVE_TIMEOUT_MS = 65_000
+const HEADERS_TIMEOUT_MS = 70_000
+const REQUEST_TIMEOUT_MS = 120_000
+
+server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
+server.headersTimeout = HEADERS_TIMEOUT_MS
+server.requestTimeout = REQUEST_TIMEOUT_MS
+
 // 每小时清一次过期键（Cloudflare KV 自动过期，SQLite 需要自己收）
 const purgeTimer = setInterval(() => {
   try {
@@ -343,6 +362,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[server] dist=${DIST_DIR}`)
   console.log(`[server] db=${DB_PATH}`)
   console.log(`[server] trustProxy=${TRUST_PROXY}`)
+  console.log(`[server] keepAliveTimeout=${KEEP_ALIVE_TIMEOUT_MS}ms headersTimeout=${HEADERS_TIMEOUT_MS}ms requestTimeout=${REQUEST_TIMEOUT_MS}ms`)
   if (!env.CAP_SECRET || env.CAP_SECRET.length < 16) console.warn('[server] CAP_SECRET 未配置或短于 16 字节，后台登录会返回 503')
   if (!env.ADMIN_PASSWORD || env.ADMIN_PASSWORD.length < 8) console.warn('[server] ADMIN_PASSWORD 未配置或短于 8 字节，后台登录会返回 503')
 })
