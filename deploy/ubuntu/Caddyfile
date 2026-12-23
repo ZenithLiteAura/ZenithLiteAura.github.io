@@ -9,7 +9,12 @@
 # Caddy 会自动向 Let's Encrypt 申请并续期证书（80/443 需可达，域名需已解析到本机 IP）。
 # 大陆地域的服务器：域名必须先完成 ICP 备案，否则 80/443 会被云厂商拦截。
 
-zenithliteaura.site, www.zenithliteaura.site {
+# 只为主域名签发证书。
+#
+# www.zenithliteaura.site 目前仍解析到 Cloudflare 的代理 IP，不是本机；
+# 把它写进这里会让 Caddy 走 HTTP-01 校验时失败，从而拖垮整份配置的自动 HTTPS。
+# 等 www 的 A 记录也指向本机后，再在这里加回 `www.zenithliteaura.site`。
+zenithliteaura.site {
 	encode zstd gzip
 
 	# 上传接口较大（教务脚本上限 1 MiB、receivetext 64 KiB），留足余量
