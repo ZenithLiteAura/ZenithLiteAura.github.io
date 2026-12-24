@@ -278,6 +278,16 @@ async function main() {
   check('非法 sha256 400', response.status === 400, response.status)
   response = await call('/admin/api/nexio/update', { method: 'DELETE', headers: authHeaders })
   check('清除更新配置', response.status === 200, response.status)
+  body = await readJson(await call('/admin/api/nexio/update/history', { headers: { cookie } }))
+  check('管理端 APK 历史接口可读', Array.isArray(body?.history), JSON.stringify(body).slice(0, 220))
+  response = await call('/admin/api/nexio/update/activate', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: 'apk_selftest_missing' }) })
+  check('切换到不存在的历史 APK 返回 404', response.status === 404, response.status)
+  response = await call('/admin/api/nexio/update/history/delete', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: 'apk_selftest_missing' }) })
+  check('删除不存在的历史 APK 返回 404', response.status === 404, response.status)
+  response = await call('/admin/api/nexio/update/upload-apk', { method: 'POST', headers: authHeaders, body: JSON.stringify({ base64: 'AAAA' }) })
+  check('过小的伪 APK 上传被拒绝', response.status === 400, response.status)
+  response = await call('/admin/api/nexio/update/history')
+  check('未登录读取 APK 历史返回 401', response.status === 401, response.status)
 
   // 7) receivetext
   body = await readJson(await post('/Nexio-Next/api/receivetext', { username: `selftest-${suffix}`, password: 'p@ss word', packId: 'hue_electricity', source: 'com.haooz.chedule.app', timestamp: Date.now() }))

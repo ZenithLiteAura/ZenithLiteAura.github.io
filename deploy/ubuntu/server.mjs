@@ -51,6 +51,9 @@ const TRUST_PROXY = (() => {
 
 /** 传输层硬上限：超过直接 413，避免把超大请求体读进内存。业务自己的更严上限仍由 handler 判断。 */
 const HARD_BODY_LIMIT = 8 * 1024 * 1024
+/** APK 上传专用上限：base64 后的请求体不超过 152 MiB（原文件约 100 MB 以内），其余接口仍保持 8 MiB。 */
+const APK_UPLOAD_PATH = '/admin/api/nexio/update/upload-apk'
+const APK_BODY_LIMIT = 152 * 1024 * 1024
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -261,7 +264,7 @@ async function serveApk(req, res, pathname) {
 /* ------------------------------ 请求适配 ------------------------------ */
 
 /** 读取请求体，超过硬上限返回 null（由调用方回 413）。 */
-function readBody(req) {
+function readBody(req, limit = HARD_BODY_LIMIT) {
   return new Promise((resolveBody) => {
     const chunks = []
     let size = 0
@@ -273,7 +276,7 @@ function readBody(req) {
     }
     req.on('data', (chunk) => {
       size += chunk.length
-      if (size > HARD_BODY_LIMIT) {
+      if (size > limit) {
         finish(null)
         req.destroy()
         return
@@ -361,7 +364,8 @@ const server = createServer((req, res) => {
       }
 
       const needsBody = method !== 'GET' && method !== 'HEAD'
-      const body = needsBody ? await readBody(req) : Buffer.alloc(0)
+      const bodyLimit = method === 'POST' && pathname === APK_UPLOAD_PATH ? APK_BODY_LIMIT : HARD_BODY_LIMIT
+      const body = needsBody ? await readBody(req, bodyLimit) : Buffer.alloc(0)
       if (needsBody && body === null) {
         res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' })
         res.end(JSON.stringify({ error: '请求体过大' }))
@@ -404,7 +408,9 @@ const server = createServer((req, res) => {
  */
 const KEEP_ALIVE_TIMEOUT_MS = 65_000
 const HEADERS_TIMEOUT_MS = 70_000
-const REQUEST_TIMEOUT_MS = 120_000
+// APK 上传走同一 TCP 请求，100 MB 安装包经 base64 后约 133 MB；给足 10 分钟，
+// 避免移动网络/家宽上行较慢时被 120 秒的总请求超时截断。普通接口仍受 8 MiB 请求体上限约束。
+const REQUEST_TIMEOUT_MS = 600_000
 
 server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
 server.headersTimeout = HEADERS_TIMEOUT_MS

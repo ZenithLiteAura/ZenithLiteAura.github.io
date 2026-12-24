@@ -17,9 +17,21 @@
 zenithliteaura.site {
 	encode zstd gzip
 
-	# 上传接口较大（教务脚本上限 1 MiB、receivetext 64 KiB），留足余量
-	request_body {
-		max_size 8MB
+	# APK 上传接口：后台一次性上传安装包（base64 后最大约 152 MB），单独放宽大小与超时
+	@apk_upload {
+		method POST
+		path /admin/api/nexio/update/upload-apk
+	}
+	handle @apk_upload {
+		request_body {
+			max_size 152MB
+		}
+		reverse_proxy 127.0.0.1:8787 {
+			transport http {
+				read_timeout 600s
+				write_timeout 600s
+			}
+		}
 	}
 
 	# 静态资源与 API 全部交给 Node 宿主：
@@ -29,11 +41,18 @@ zenithliteaura.site {
 	#
 	# Caddy 的 reverse_proxy 默认就会设置 X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host，
 	# 并会剔除客户端伪造的同名头（trusted_proxies 未配置时），所以不需要再手动 header_up。
-	reverse_proxy 127.0.0.1:8787 {
-		# Node 宿主自己处理超时与大小限制，这里只设连接层面的兜底
-		transport http {
-			read_timeout 60s
-			write_timeout 60s
+	handle {
+		# 其余接口：上传接口较大（教务脚本上限 1 MiB、receivetext 64 KiB），留足余量
+		request_body {
+			max_size 8MB
+		}
+		# 静态资源与 API 全部交给 Node 宿主；这里只设连接层面的兜底。
+		# Node 宿主自己处理超时与大小限制，才能和线上行为保持一致。
+		reverse_proxy 127.0.0.1:8787 {
+			transport http {
+				read_timeout 60s
+				write_timeout 60s
+			}
 		}
 	}
 

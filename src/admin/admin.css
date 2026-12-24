@@ -423,3 +423,48 @@
   .admin-nexio-actions .admin-field{ flex: 1 1 100% }
   .admin-nexio-actions .btn{ flex: 1 1 auto }
 }
+
+/* 版本分发：一键上传 + 最近 10 条历史 */
+.admin-update-file{ flex: 1 1 260px; width: auto; padding: .42rem .55rem }
+.admin-update-history-head{ margin-top: 1.1rem; align-items: center }
+.admin-update-badge{
+  display: inline-flex; align-items: center;
+  padding: .2rem .55rem; border-radius: 999px;
+  font-family: var(--font-mono); font-size: .66rem; letter-spacing: .02em;
+  color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--line));
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.admin-update-history-list{ display: flex; flex-direction: column; gap: .55rem; margin-top: .65rem }
+.admin-update-history__item{
+  display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
+  padding: .72rem .85rem; border: 1px solid var(--line); border-radius: 4px; background: var(--card);
+}
+.admin-update-history__item.is-active{
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--line));
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.admin-update-history__main{ flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: .28rem }
+.admin-update-history__head{ display: flex; align-items: center; gap: .5rem; flex-wrap: wrap }
+.admin-update-history__tag{ font-family: var(--font-mono); font-size: .92rem; font-weight: 600; letter-spacing: .01em }
+.admin-update-history__meta{
+  font-family: var(--font-mono); font-size: .68rem; line-height: 1.55;
+  color: var(--text-3); word-break: break-all;
+}
+.admin-update-history__link{ color: var(--text-2); text-decoration: underline; text-underline-offset: 2px }
+.admin-update-history__link:hover{ color: var(--primary) }
+.admin-update-history__actions{ display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; flex: none }
+.admin-update-history__actions .admin-btn{ height: 34px !important }
+.admin-update-manual{
+  margin-top: 1rem; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: 4px;
+}
+.admin-update-manual > summary{
+  cursor: pointer; font-family: var(--font-mono); font-size: .78rem; color: var(--text-2);
+  user-select: none;
+}
+.admin-update-manual[open] > summary{ margin-bottom: .4rem; color: var(--text-2) }
+.admin-update-manual > .admin-hint{ margin-bottom: .2rem }
+@media (max-width: 640px){
+  .admin-update-file{ flex: 1 1 100% }
+  .admin-update-history__actions{ width: 100% }
+  .admin-update-history__actions .admin-btn{ flex: 1 1 auto }
+}

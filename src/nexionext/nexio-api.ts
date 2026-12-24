@@ -39,6 +39,8 @@ const NOTICE_TITLE_MAX = 100
 const NOTICE_CONTENT_MAX = 4000
 const NOTICE_LEVELS = new Set(['info', 'warning', 'critical'])
 const UPDATE_KEY = 'nexio-next:update'
+const UPDATE_HISTORY_KEY = 'nexio-next:update-history'
+const UPDATE_HISTORY_MAX = 10
 const UPDATE_NOTES_MAX = 4000
 const UPDATE_CHANNELS = ['vps', 'gitee', 'github', 'lanzou'] as const
 const TEXT_PREFIX = 'nexio-next:text:'
@@ -704,7 +706,7 @@ function normalizeTag(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const t = value.trim()
   if (!t) return null
-  if (t.length > 32 || /\s/.test(t)) return null
+  if (t.length > 32 || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(t)) return null
   return t.startsWith('v') ? t : `v${t}`
 }
 
@@ -817,20 +819,101 @@ async function adminDeleteUpdate(env: Env): Promise<Response> {
   return json({ ok: true })
 }
 
+interface UpdateHistoryEntry {
+  id: string
+  tag: string
+  size: number
+  sha256: string
+  url: string
+  created_at: string
+  config: UpdateConfig
+}
+
+async function readUpdateHistory(env: Env): Promise<UpdateHistoryEntry[]> {
+  const kv = env.ADMIN_KV
+  if (!kv) return []
+  const raw = await kv.get(UPDATE_HISTORY_KEY)
+  if (!raw) return []
+  try {
+    const arr = JSON.parse(raw) as UpdateHistoryEntry[]
+    return Array.isArray(arr) ? arr.filter((x) => x && typeof x.id === 'string' && x.config) : []
+  } catch {
+    return []
+  }
+}
+
+/** 把上传条目的 VPS 下载地址还原成 APK_DIR 下的相对路径，用于清理旧文件。 */
+function historyRelPath(entry: UpdateHistoryEntry): string {
+  // url 形如 https://host/Nexio-Next/releases/<uniqDir>/<file>.apk → 取 <uniqDir>/<file>.apk
+  const idx = entry.url.indexOf('/Nexio-Next/releases/')
+  if (idx < 0) return ''
+  const rel = entry.url.slice(idx + '/Nexio-Next/releases/'.length).split(/[?#]/)[0]
+  try {
+    return decodeURIComponent(rel)
+  } catch {
+    return ''
+  }
+}
+
+/** 保留最新 UPDATE_HISTORY_MAX 条历史，把超出部分的 VPS 磁盘文件一并清理。 */
+async function pruneUpdateHistory(env: Env, entries: UpdateHistoryEntry[]): Promise<UpdateHistoryEntry[]> {
+  const kept = entries.slice(0, UPDATE_HISTORY_MAX)
+  const evicted = entries.slice(UPDATE_HISTORY_MAX)
+  if (evicted.length > 0 && typeof process !== 'undefined' && process.versions?.node) {
+    try {
+      const fs = await import('node:fs/promises')
+      const dir = (process.env?.APK_DIR) || '/srv/zenithliteaura/apk'
+      // 仍被保留条目引用的相对路径绝不删
+      const keepPaths = new Set(kept.map(historyRelPath))
+      for (const old of evicted) {
+        const rel = historyRelPath(old)
+        if (!rel || rel.includes('..') || keepPaths.has(rel)) continue
+        const abs = `${dir}/${rel}`
+        try {
+          await fs.unlink(abs)
+          // 尝试删除已空的 tag 子目录
+          const parent = abs.slice(0, abs.lastIndexOf('/'))
+          await fs.rmdir(parent)
+        } catch {
+          /* 文件已不存在则忽略 */
+        }
+      }
+    } catch {
+      /* 非 Node 环境跳过磁盘清理 */
+    }
+  }
+  await env.ADMIN_KV?.put(UPDATE_HISTORY_KEY, JSON.stringify(kept))
+  return kept
+}
+
+/** 根据文件名猜版本号，猜不到用日期时间生成 tag。 */
+function deriveTagFromFile(fileName: string): string {
+  const m = /(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)/.exec(fileName)
+  if (m) {
+    const normalized = normalizeTag(m[1])
+    if (normalized) return normalized
+  }
+  const now = new Date()
+  const y = now.getFullYear()
+  const mo = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  const hh = String(now.getHours()).padStart(2, '0')
+  const mm = String(now.getMinutes()).padStart(2, '0')
+  return `v${y}.${mo}.${d}-${hh}${mm}`
+}
+
 /**
- * 管理端上传 APK 到 VPS 静态目录（默认 /srv/zenithliteaura/apk，可用环境变量 APK_DIR 覆盖）。
- * 请求体：{ tag: "2.1.0", filename?: "app.apk", base64: "<APK base64>" }（单文件 ≤ 100 MB base64）
- * 返回 VPS 直链、sha256、size，方便直接填入更新配置。
+ * 管理端一键上传 APK：只需传文件（tag 可选），服务端自动获取下载地址、sha256、size，
+ * 立即生效为当前下发版本，并写入「最近 10 条」历史列表（超出自动清理最老文件）。
+ * 请求体：{ base64, tag?: "2.1.0", filename?: "xxx.apk", force?: boolean }
  */
 async function adminUploadApk(request: Request, env: Env): Promise<Response> {
-  // 仅本机宿主（支持 node:fs）支持文件写入；Cloudflare Worker 请用 urls.vps 指向外部直链
   if (typeof process === 'undefined' || !process.versions?.node) {
     return errorResponse(501, '当前运行环境不支持直接上传 APK 文件，请手动放置到 VPS 后填写 urls.vps 链接')
   }
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
 
-  // APK base64 上限约 150 MB（对应原文件 ~112 MB），放宽请求体读取限制但限流严格
   const text = await request.text()
   if (new TextEncoder().encode(text).byteLength > 150 * 1024 * 1024) {
     return errorResponse(413, 'APK 文件过大（上限约 100 MB）')
@@ -843,8 +926,6 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
   }
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
 
-  const tag = normalizeTag(raw.tag)
-  if (!tag) return errorResponse(400, 'tag 必填（例如 2.1.0 或 v2.1.0）')
   const b64 = typeof raw.base64 === 'string' ? raw.base64 : ''
   if (!b64 || !/^[A-Za-z0-9+/=\r\n]+$/.test(b64)) return errorResponse(400, '缺少有效的 base64 文件内容')
 
@@ -852,13 +933,27 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
   if (bytes.byteLength < 1024) return errorResponse(400, '文件太小，不像是有效的 APK')
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return errorResponse(400, '文件头不是 ZIP/APK 格式（应包含 PK 头）')
 
-  const dir = (typeof process !== 'undefined' && process.env?.APK_DIR) || '/srv/zenithliteaura/apk'
-  const tagDir = `${dir}/${tag}`
-  const fileName = tag.replace(/^v/, '') + '.apk'
+  const fileName = typeof raw.filename === 'string' ? raw.filename.slice(0, 255) : 'app.apk'
+  let tag: string
+  if (typeof raw.tag === 'string' && raw.tag.trim()) {
+    const normalized = normalizeTag(raw.tag)
+    if (!normalized) return errorResponse(400, 'tag 格式无效（仅支持字母、数字、点、短横线、下划线、加号，最长 32 字符）')
+    tag = normalized
+  } else {
+    tag = deriveTagFromFile(fileName)
+  }
+
+  // 同 tag 多次上传时加唯一后缀目录，避免浏览器/CDN 缓存旧 APK 导致下错包
+  const uniqDir = `${tag}-${Date.now().toString(36)}-${randomToken(3).replace(/[^A-Za-z0-9_-]/g, 'x').toLowerCase()}`
+  const cleanBase = tag.replace(/^v/, '')
+  const saveFileName = `${cleanBase}.apk`
+
+  const dir = process.env?.APK_DIR || '/srv/zenithliteaura/apk'
+  const tagDir = `${dir}/${uniqDir}`
   try {
     const fs = await import('node:fs/promises')
     await fs.mkdir(tagDir, { recursive: true })
-    await fs.writeFile(`${tagDir}/${fileName}`, bytes)
+    await fs.writeFile(`${tagDir}/${saveFileName}`, bytes)
   } catch (e) {
     return errorResponse(500, `写入 VPS APK 目录失败：${e instanceof Error ? e.message : String(e)}`)
   }
@@ -868,15 +963,99 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
   ).map((b) => b.toString(16).padStart(2, '0')).join('')
 
   const origin = new URL(request.url).origin
-  const url = `${origin}/Nexio-Next/releases/${tag}/${fileName}`
-  return json({
-    ok: true,
+  const url = `${origin}/Nexio-Next/releases/${uniqDir}/${saveFileName}`
+
+  // 立即生成并生效当前下发配置（自动获取链接/sha256/size，无需管理员再手填）
+  const cfg: UpdateConfig = {
     tag,
-    filename: fileName,
-    url,
+    name: `Nexio Next ${tag}`,
+    notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, UPDATE_NOTES_MAX) : '',
+    force: raw.force === true,
+    prerelease: false,
     sha256: digest,
     size: bytes.byteLength,
+    urls: { vps: url, gitee: '', github: '', lanzou: '' },
+    priority: [...UPDATE_CHANNELS],
+    updated_at: new Date().toISOString(),
+  }
+
+  const entry: UpdateHistoryEntry = {
+    id: `apk_${randomToken(8)}`,
+    tag,
+    size: bytes.byteLength,
+    sha256: digest,
+    url,
+    created_at: cfg.updated_at,
+    config: cfg,
+  }
+
+  const history = await readUpdateHistory(env)
+  const nextHistory = await pruneUpdateHistory(env, [entry, ...history])
+  await kv.put(UPDATE_KEY, JSON.stringify(cfg))
+
+  return json({
+    ok: true,
+    active: cfg,
+    item: entry,
+    history: nextHistory,
   })
+}
+
+/** 切换当前下发版本到历史记录中的某一条。 */
+async function adminActivateUpdate(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 16 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw) || typeof raw.id !== 'string') return errorResponse(400, '缺少 id')
+
+  const history = await readUpdateHistory(env)
+  const found = history.find((x) => x.id === raw.id)
+  if (!found) return errorResponse(404, '历史记录不存在或已超出 10 条被清理')
+
+  const cfg = { ...found.config, updated_at: new Date().toISOString() }
+  await kv.put(UPDATE_KEY, JSON.stringify(cfg))
+  // 历史始终按上传时间倒序；切换只改变当前下发版本，不打乱「最近 10 条」的淘汰顺序
+  return json({ ok: true, active: cfg, history })
+}
+
+/** 删除指定历史 APK 记录（若它是当前正在下发的版本，则连带清除当前配置）。 */
+async function adminDeleteUpdateHistoryItem(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 16 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw) || typeof raw.id !== 'string') return errorResponse(400, '缺少 id')
+
+  const history = await readUpdateHistory(env)
+  const target = history.find((x) => x.id === raw.id)
+  if (!target) return errorResponse(404, '记录不存在')
+
+  const next = history.filter((x) => x.id !== target.id)
+  await kv.put(UPDATE_HISTORY_KEY, JSON.stringify(next))
+
+  const current = await readStoredUpdate(env)
+  let clearedActive = false
+  if (current && current.urls.vps === target.url) {
+    await kv.delete(UPDATE_KEY)
+    clearedActive = true
+  }
+
+  // 如果没有其它历史条目引用同一个文件，删除 VPS 磁盘文件
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    try {
+      const rel = historyRelPath(target)
+      const stillUsed = next.some((x) => historyRelPath(x) === rel)
+      if (rel && !rel.includes('..') && !stillUsed) {
+        const fs = await import('node:fs/promises')
+        const dir = process.env?.APK_DIR || '/srv/zenithliteaura/apk'
+        const abs = `${dir}/${rel}`
+        await fs.unlink(abs).catch(() => {})
+        await fs.rmdir(abs.slice(0, abs.lastIndexOf('/'))).catch(() => {})
+      }
+    } catch { /* ignore */ }
+  }
+  return json({ ok: true, clearedActive })
 }
 
 /* ------------------------------ 客户端文本上传 ------------------------------ */
@@ -1502,6 +1681,18 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
   if (subroute === 'update/upload-apk') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return adminUploadApk(request, env)
+  }
+  if (subroute === 'update/activate') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminActivateUpdate(request, env)
+  }
+  if (subroute === 'update/history') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    return json({ history: await readUpdateHistory(env) })
+  }
+  if (subroute === 'update/history/delete') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminDeleteUpdateHistoryItem(request, env)
   }
   if (subroute === 'texts') {
     if (method !== 'GET') return errorResponse(405, '方法不允许')
