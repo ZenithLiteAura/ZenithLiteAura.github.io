@@ -34,6 +34,7 @@ const REPO_ROOT = resolve(HERE, '..', '..')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = process.env.HOST || '127.0.0.1'
 const DIST_DIR = resolve(process.env.DIST_DIR || join(REPO_ROOT, 'dist'))
+const APK_DIR = resolve(process.env.APK_DIR || '/srv/zenithliteaura/apk')
 const DB_PATH = resolve(process.env.DB_PATH || '/var/lib/zenithliteaura/kv.sqlite')
 
 /**
@@ -179,6 +180,84 @@ async function serveStatic(req, res, pathname) {
   createReadStream(found.path).on('error', () => res.destroy()).pipe(res)
 }
 
+/** 托管 VPS 本机 APK 文件：/Nexio-Next/releases/<tag>/<file>.apk -> APK_DIR/<tag>/<file>.apk */
+async function serveApk(req, res, pathname) {
+  const prefix = '/Nexio-Next/releases/'
+  if (!pathname.startsWith(prefix)) return false
+  let rel
+  try {
+    rel = decodeURIComponent(pathname.slice(prefix.length))
+  } catch {
+    res.writeHead(400)
+    res.end('Bad request')
+    return true
+  }
+  if (!rel.toLowerCase().endsWith('.apk') || rel.includes('..') || rel.startsWith('/')) {
+    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: '仅支持下载 .apk 文件' }))
+    return true
+  }
+  const filePath = resolve(APK_DIR, rel)
+  if (!filePath.startsWith(APK_DIR + sep)) {
+    res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: '禁止访问' }))
+    return true
+  }
+
+  let info
+  try {
+    info = await stat(filePath)
+    if (!info.isFile()) throw new Error('not file')
+  } catch {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: '安装包不存在' }))
+    return true
+  }
+
+  const baseHeaders = {
+    'content-type': 'application/vnd.android.package-archive',
+    'accept-ranges': 'bytes',
+    'cache-control': 'public, max-age=3600',
+    'last-modified': info.mtime.toUTCString(),
+    'content-disposition': `attachment; filename="${filePath.split('/').pop()}"`,
+  }
+
+  // 支持 HTTP Range 断点续传
+  const rangeHeader = req.headers.range
+  let start = 0
+  let end = info.size - 1
+  let status = 200
+  if (rangeHeader) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader))
+    if (m) {
+      if (m[1] !== '') {
+        start = Number(m[1])
+        if (m[2] !== '') end = Math.min(Number(m[2]), end)
+      } else if (m[2] !== '') {
+        start = Math.max(0, info.size - Number(m[2]))
+      }
+      if (start <= end && start < info.size) {
+        status = 206
+        baseHeaders['content-range'] = `bytes ${start}-${end}/${info.size}`
+      } else {
+        res.writeHead(416, { ...baseHeaders, 'content-range': `bytes */${info.size}` })
+        res.end()
+        return true
+      }
+    }
+  }
+  baseHeaders['content-length'] = String(end - start + 1)
+
+  const method = (req.method || 'GET').toUpperCase()
+  res.writeHead(status, baseHeaders)
+  if (method === 'HEAD') {
+    res.end()
+    return true
+  }
+  createReadStream(filePath, { start, end }).on('error', () => res.destroy()).pipe(res)
+  return true
+}
+
 /* ------------------------------ 请求适配 ------------------------------ */
 
 /** 读取请求体，超过硬上限返回 null（由调用方回 413）。 */
@@ -294,6 +373,8 @@ const server = createServer((req, res) => {
         await writeResponse(res, response)
         return
       }
+
+      if (await serveApk(req, res, pathname)) return
 
       await serveStatic(req, res, pathname)
     } catch (error) {

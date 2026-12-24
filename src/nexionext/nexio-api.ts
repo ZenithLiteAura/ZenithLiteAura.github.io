@@ -34,8 +34,13 @@ const STATS_RATE_WINDOW_SECONDS = 600
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 const NOTICE_KEY = 'nexio-next:notice'
+const NOTICE_ID_MAX = 80
 const NOTICE_TITLE_MAX = 100
 const NOTICE_CONTENT_MAX = 4000
+const NOTICE_LEVELS = new Set(['info', 'warning', 'critical'])
+const UPDATE_KEY = 'nexio-next:update'
+const UPDATE_NOTES_MAX = 4000
+const UPDATE_CHANNELS = ['vps', 'gitee', 'github', 'lanzou'] as const
 const TEXT_PREFIX = 'nexio-next:text:'
 const TEXT_BODY_LIMIT = 64 * 1024
 const TEXT_USERNAME_MAX = 128
@@ -329,7 +334,7 @@ function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObje
   const out: JsonObject = {
     id: record.id,
     type: record.type,
-    title: record.title,
+    title: record.title || deriveDisplayTitle(String(record.content || '')),
     summary: record.summary || '',
     status,
     status_label: statusLabel(status, record.type),
@@ -345,6 +350,12 @@ function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObje
       : record.timeline
   }
   return out
+}
+
+/** 空标题时取正文首个非空行前 20 字作为展示标题。 */
+function deriveDisplayTitle(content: string): string {
+  const line = content.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0) || ''
+  return line.slice(0, 20) || '（无标题）'
 }
 
 function hashKey(value: string): string {
@@ -385,11 +396,23 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
   if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
   const type = asString(raw.type, 12)
   if (!APPROVED_TYPES.has(type)) return errorResponse(400, 'type 只能是 bug 或 feature')
-  const title = asString(raw.title, MAX_FEEDBACK_TITLE)
-  if (!title) return errorResponse(400, '请填写标题')
-  const content = asString(raw.content, MAX_FEEDBACK_CONTENT)
+
+  // 标题可选（不强制必填），超长不静默截断而是明确 400
+  if (raw.title !== undefined && typeof raw.title !== 'string') return errorResponse(400, '标题格式不正确')
+  const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : ''
+  if (rawTitle.length > MAX_FEEDBACK_TITLE) return errorResponse(400, '标题不能超过 80 个字')
+
+  const content = typeof raw.content === 'string' ? raw.content.trim() : ''
   if (content.length < 5) return errorResponse(400, '反馈内容太短了，至少写 5 个字')
-  const email = asString(raw.email, MAX_EMAIL)
+  if (content.length > MAX_FEEDBACK_CONTENT) return errorResponse(400, '正文不能超过 2000 个字')
+
+  if (raw.email !== undefined && typeof raw.email !== 'string') return errorResponse(400, '邮箱格式不正确')
+  const email = typeof raw.email === 'string' ? raw.email.trim() : ''
+  if (email.length > MAX_EMAIL) return errorResponse(400, '邮箱不能超过 120 个字')
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return errorResponse(400, '邮箱格式不正确')
+
+  // 标题留空时自动取正文首行前 20 字作为展示标题，避免卡片空白
+  const title = rawTitle || deriveDisplayTitle(content)
 
   const now = new Date()
   const id = `fb_${randomToken(9)}`
@@ -520,7 +543,7 @@ async function roadmapFeedback(request: Request, env: Env): Promise<Response> {
     return !type || record.type === type
   })
   records.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, false)), has_more: offset + limit < records.length })
+  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, true)), has_more: offset + limit < records.length })
 }
 
 /* ------------------------------ AI 教务脚本 ------------------------------ */
@@ -563,25 +586,32 @@ interface NoticeRecord {
   id: string
   title: string
   content: string
+  level: 'info' | 'warning' | 'critical'
   updated_at: string
+}
+
+function normalizeNoticeLevel(value: unknown): 'info' | 'warning' | 'critical' | '' {
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return NOTICE_LEVELS.has(v) ? (v as 'info' | 'warning' | 'critical') : ''
 }
 
 async function getPublicNotice(env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
   const raw = await kv.get(NOTICE_KEY)
-  if (!raw) return json({ id: '', title: '', content: '' })
+  if (!raw) return json({ id: '', title: '', content: '', level: 'info' })
   try {
     const record = JSON.parse(raw) as Partial<NoticeRecord>
-    const id = asString(record.id, 80)
-    if (!id) return json({ id: '', title: '', content: '' })
+    const id = asString(record.id, NOTICE_ID_MAX)
+    if (!id) return json({ id: '', title: '', content: '', level: 'info' })
     return json({
       id,
-      title: asString(record.title, NOTICE_TITLE_MAX),
+      title: typeof record.title === 'string' ? record.title.slice(0, NOTICE_TITLE_MAX) : '',
       content: typeof record.content === 'string' ? record.content.slice(0, NOTICE_CONTENT_MAX) : '',
+      level: normalizeNoticeLevel(record.level) || 'info',
     })
   } catch {
-    return json({ id: '', title: '', content: '' })
+    return json({ id: '', title: '', content: '', level: 'info' })
   }
 }
 
@@ -594,9 +624,10 @@ async function adminGetNotice(env: Env): Promise<Response> {
     const record = JSON.parse(raw) as Partial<NoticeRecord>
     return json({
       notice: {
-        id: asString(record.id, 80),
-        title: asString(record.title, NOTICE_TITLE_MAX),
+        id: asString(record.id, NOTICE_ID_MAX),
+        title: typeof record.title === 'string' ? record.title.slice(0, NOTICE_TITLE_MAX) : '',
         content: typeof record.content === 'string' ? record.content.slice(0, NOTICE_CONTENT_MAX) : '',
+        level: normalizeNoticeLevel(record.level) || 'info',
         updated_at: asString(record.updated_at, 40),
       },
     })
@@ -611,12 +642,32 @@ async function adminSaveNotice(request: Request, env: Env): Promise<Response> {
   const raw = await readJsonBody(request, 64 * 1024)
   if (raw instanceof Response) return raw
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
-  const title = asString(raw.title, NOTICE_TITLE_MAX)
-  const content = typeof raw.content === 'string' ? raw.content.trim().slice(0, NOTICE_CONTENT_MAX) : ''
-  if (!title) return errorResponse(400, '请填写公告标题')
-  if (!content) return errorResponse(400, '请填写公告内容')
-  const id = asString(raw.id, 80) || `notice-${randomToken(6)}`
-  const record: NoticeRecord = { id, title, content, updated_at: new Date().toISOString() }
+  const rawId = typeof raw.id === 'string' ? raw.id.trim() : ''
+  if (rawId.length > NOTICE_ID_MAX) return errorResponse(400, '公告 ID 不能超过 80 个字')
+  if (typeof raw.title !== 'string' || !raw.title.trim()) return errorResponse(400, '请填写公告标题')
+  const title = raw.title.trim()
+  if (title.length > NOTICE_TITLE_MAX) return errorResponse(400, '公告标题不能超过 100 个字')
+  if (typeof raw.content !== 'string' || !raw.content.trim()) return errorResponse(400, '请填写公告正文')
+  const content = raw.content.trim()
+  if (content.length > NOTICE_CONTENT_MAX) return errorResponse(400, '公告正文不能超过 4000 个字')
+  const level = raw.level === undefined ? 'info' : normalizeNoticeLevel(raw.level)
+  if (!level) return errorResponse(400, 'level 只能是 info、warning 或 critical')
+
+  // 内容/级别有变化但沿用了原 id 时自动换发新 id，避免客户端已读去重漏弹
+  let id = rawId
+  const existingRaw = await kv.get(NOTICE_KEY)
+  if (existingRaw) {
+    try {
+      const prev = JSON.parse(existingRaw) as Partial<NoticeRecord>
+      const prevLevel = normalizeNoticeLevel(prev.level) || 'info'
+      const changed = (prev.title ?? '') !== title || (prev.content ?? '') !== content || prevLevel !== level
+      if (changed && Boolean(prev.id) && prev.id === id) id = ''
+    } catch {
+      /* 损坏旧记录按新处理 */
+    }
+  }
+  if (!id) id = `notice-${randomToken(6)}`
+  const record: NoticeRecord = { id, title, content, level, updated_at: new Date().toISOString() }
   await kv.put(NOTICE_KEY, JSON.stringify(record))
   return json({ ok: true, notice: record })
 }
@@ -626,6 +677,206 @@ async function adminDeleteNotice(env: Env): Promise<Response> {
   if (!kv) return errorResponse(503, '服务未配置')
   await kv.delete(NOTICE_KEY)
   return json({ ok: true })
+}
+
+/* ------------------------------ 版本分发与强制更新 ------------------------------ */
+
+interface UpdateConfig {
+  tag: string
+  name: string
+  notes: string
+  force: boolean
+  prerelease: boolean
+  sha256: string
+  size: number
+  urls: {
+    vps: string
+    gitee: string
+    github: string
+    lanzou: string
+  }
+  priority: string[]
+  updated_at: string
+}
+
+/** 规范化 tag：非空字符串、≤32 字、自动补 v 前缀。返回 null 表示非法。 */
+function normalizeTag(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const t = value.trim()
+  if (!t) return null
+  if (t.length > 32 || /\s/.test(t)) return null
+  return t.startsWith('v') ? t : `v${t}`
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\/[^\s]+$/i.test(value)
+}
+
+function sanitizePriority(value: unknown): string[] {
+  const defaults: string[] = [...UPDATE_CHANNELS]
+  if (!Array.isArray(value)) return defaults
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const k = item.trim().toLowerCase()
+    if ((UPDATE_CHANNELS as readonly string[]).includes(k) && !out.includes(k)) out.push(k)
+  }
+  for (const c of defaults) if (!out.includes(c)) out.push(c)
+  return out
+}
+
+/** 从请求体解析 UpdateConfig（严格校验，超长明确 400，不静默截断）。返回 Error 或合法对象。 */
+function parseUpdateConfig(raw: Record<string, unknown>, prev?: UpdateConfig | null): UpdateConfig | string {
+  const tag = normalizeTag(raw.tag)
+  if (!tag) return 'tag 必填，且不能超过 32 个字（可带 v 前缀）'
+
+  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  if (name.length > 100) return 'name 不能超过 100 个字'
+
+  if (raw.notes !== undefined && typeof raw.notes !== 'string') return 'notes 必须是字符串'
+  const notes = typeof raw.notes === 'string' ? raw.notes.trim() : ''
+  if (notes.length > UPDATE_NOTES_MAX) return '更新说明 notes 不能超过 4000 个字'
+
+  const force = raw.force === undefined ? (prev?.force ?? false) : raw.force === true || raw.force === 1 || raw.force === 'true'
+  const prerelease = raw.prerelease === undefined ? (prev?.prerelease ?? false) : raw.prerelease === true || raw.prerelease === 1 || raw.prerelease === 'true'
+
+  const sha256 = (typeof raw.sha256 === 'string' ? raw.sha256 : '').trim().toLowerCase()
+  if (sha256 && !/^[0-9a-f]{64}$/.test(sha256)) return 'sha256 必须是 64 位十六进制字符串'
+
+  const sizeRaw = raw.size
+  const size = sizeRaw === undefined || sizeRaw === '' || sizeRaw === null ? 0 : Number(sizeRaw)
+  if (!Number.isFinite(size) || size < 0 || !Number.isInteger(size)) return 'size 必须是非负整数（APK 字节数）'
+
+  const rawUrls = isObject(raw.urls) ? raw.urls : {}
+  const urls = {
+    vps: typeof rawUrls.vps === 'string' ? rawUrls.vps.trim() : '',
+    gitee: typeof rawUrls.gitee === 'string' ? rawUrls.gitee.trim() : '',
+    github: typeof rawUrls.github === 'string' ? rawUrls.github.trim() : '',
+    lanzou: typeof rawUrls.lanzou === 'string' ? rawUrls.lanzou.trim() : '',
+  }
+  for (const [k, u] of Object.entries(urls)) {
+    if (u && !isHttpUrl(u)) return `urls.${k} 必须是合法的 http(s):// 下载地址`
+  }
+  if (!Object.values(urls).some(Boolean)) return 'urls 至少填写一个合法的下载链接（http/https）'
+
+  return {
+    tag,
+    name,
+    notes,
+    force,
+    prerelease,
+    sha256,
+    size,
+    urls,
+    priority: sanitizePriority(raw.priority),
+    updated_at: new Date().toISOString(),
+  }
+}
+
+async function readStoredUpdate(env: Env): Promise<UpdateConfig | null> {
+  const kv = env.ADMIN_KV
+  if (!kv) return null
+  const raw = await kv.get(UPDATE_KEY)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as UpdateConfig
+    return parsed && typeof parsed.tag === 'string' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+async function getPublicUpdate(env: Env): Promise<Response> {
+  const cfg = await readStoredUpdate(env)
+  // 未配置时返回 tag 空串，客户端按约定回退 Gitee / GitHub Releases 检查更新
+  if (!cfg) return json({ tag: '' })
+  return json(cfg)
+}
+
+async function adminGetUpdate(env: Env): Promise<Response> {
+  const cfg = await readStoredUpdate(env)
+  return json({ update: cfg })
+}
+
+async function adminSaveUpdate(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 64 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const parsed = parseUpdateConfig(raw, await readStoredUpdate(env))
+  if (typeof parsed === 'string') return errorResponse(400, parsed)
+  await kv.put(UPDATE_KEY, JSON.stringify(parsed))
+  return json({ ok: true, update: parsed })
+}
+
+async function adminDeleteUpdate(env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  await kv.delete(UPDATE_KEY)
+  return json({ ok: true })
+}
+
+/**
+ * 管理端上传 APK 到 VPS 静态目录（默认 /srv/zenithliteaura/apk，可用环境变量 APK_DIR 覆盖）。
+ * 请求体：{ tag: "2.1.0", filename?: "app.apk", base64: "<APK base64>" }（单文件 ≤ 100 MB base64）
+ * 返回 VPS 直链、sha256、size，方便直接填入更新配置。
+ */
+async function adminUploadApk(request: Request, env: Env): Promise<Response> {
+  // 仅本机宿主（支持 node:fs）支持文件写入；Cloudflare Worker 请用 urls.vps 指向外部直链
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    return errorResponse(501, '当前运行环境不支持直接上传 APK 文件，请手动放置到 VPS 后填写 urls.vps 链接')
+  }
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+
+  // APK base64 上限约 150 MB（对应原文件 ~112 MB），放宽请求体读取限制但限流严格
+  const text = await request.text()
+  if (new TextEncoder().encode(text).byteLength > 150 * 1024 * 1024) {
+    return errorResponse(413, 'APK 文件过大（上限约 100 MB）')
+  }
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return errorResponse(400, '请求体不是合法 JSON')
+  }
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+
+  const tag = normalizeTag(raw.tag)
+  if (!tag) return errorResponse(400, 'tag 必填（例如 2.1.0 或 v2.1.0）')
+  const b64 = typeof raw.base64 === 'string' ? raw.base64 : ''
+  if (!b64 || !/^[A-Za-z0-9+/=\r\n]+$/.test(b64)) return errorResponse(400, '缺少有效的 base64 文件内容')
+
+  const bytes = Uint8Array.from(atob(b64.replace(/\s+/g, '')), (c) => c.charCodeAt(0))
+  if (bytes.byteLength < 1024) return errorResponse(400, '文件太小，不像是有效的 APK')
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return errorResponse(400, '文件头不是 ZIP/APK 格式（应包含 PK 头）')
+
+  const dir = (typeof process !== 'undefined' && process.env?.APK_DIR) || '/srv/zenithliteaura/apk'
+  const tagDir = `${dir}/${tag}`
+  const fileName = tag.replace(/^v/, '') + '.apk'
+  try {
+    const fs = await import('node:fs/promises')
+    await fs.mkdir(tagDir, { recursive: true })
+    await fs.writeFile(`${tagDir}/${fileName}`, bytes)
+  } catch (e) {
+    return errorResponse(500, `写入 VPS APK 目录失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+
+  const digest = Array.from(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource)),
+  ).map((b) => b.toString(16).padStart(2, '0')).join('')
+
+  const origin = new URL(request.url).origin
+  const url = `${origin}/Nexio-Next/releases/${tag}/${fileName}`
+  return json({
+    ok: true,
+    tag,
+    filename: fileName,
+    url,
+    sha256: digest,
+    size: bytes.byteLength,
+  })
 }
 
 /* ------------------------------ 客户端文本上传 ------------------------------ */
@@ -1176,7 +1427,9 @@ async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response
   if (status && !APPROVED_STATUSES.has(status)) return errorResponse(400, 'status 不合法')
   const note = asString(raw.status_note, 300)
   const version = asString(raw.version, 40)
-  const summary = asString(raw.summary, 300)
+  if (raw.summary !== undefined && typeof raw.summary !== 'string') return errorResponse(400, '摘要格式不正确')
+  if (typeof raw.summary === 'string' && raw.summary.trim().length > 300) return errorResponse(400, '摘要不能超过 300 个字')
+  const summary = typeof raw.summary === 'string' ? raw.summary.trim() : undefined
   const roadmap = raw.roadmap === undefined ? record.roadmap : raw.roadmap === true
   const changedStatus = Boolean(status && status !== canonicalStatus(record.status))
   if (changedStatus) {
@@ -1194,7 +1447,7 @@ async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response
     if (note) record.status_note = note
     if (version) record.version = version
   }
-  if (summary) record.summary = summary
+  if (summary !== undefined) record.summary = summary
   record.roadmap = roadmap
   if (note) record.status_note = note
   record.updated_at = nowIso()
@@ -1239,6 +1492,16 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     if (method === 'POST') return adminSaveNotice(request, env)
     if (method === 'DELETE') return adminDeleteNotice(env)
     return errorResponse(405, '方法不允许')
+  }
+  if (subroute === 'update') {
+    if (method === 'GET') return adminGetUpdate(env)
+    if (method === 'POST') return adminSaveUpdate(request, env)
+    if (method === 'DELETE') return adminDeleteUpdate(env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (subroute === 'update/upload-apk') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminUploadApk(request, env)
   }
   if (subroute === 'texts') {
     if (method !== 'GET') return errorResponse(405, '方法不允许')
@@ -1309,6 +1572,10 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   }
   if (route === '/notice') {
     if (method === 'GET') return getPublicNotice(env)
+    return errorResponse(405, '方法不允许')
+  }
+  if (route === '/update') {
+    if (method === 'GET') return getPublicUpdate(env)
     return errorResponse(405, '方法不允许')
   }
   if (route === '/receivetext') {

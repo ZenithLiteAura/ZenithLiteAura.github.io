@@ -88,18 +88,33 @@ function noticeCard(d: ReturnType<typeof dict>): HTMLElement {
     class: 'admin-input',
     type: 'text',
     placeholder: d['admin.nexioNoticeId'],
+    maxLength: 80,
     spellcheck: 'false',
   })
   const titleInput = h('input', {
     class: 'admin-input',
     type: 'text',
     placeholder: d['admin.nexioNoticeTitleField'],
+    maxLength: 100,
   })
+  const levelSelect = h('select', { class: 'admin-input admin-select' }, [
+    h('option', { value: 'info', text: d['admin.nexioNoticeLevelInfo'] }),
+    h('option', { value: 'warning', text: d['admin.nexioNoticeLevelWarning'] }),
+    h('option', { value: 'critical', text: d['admin.nexioNoticeLevelCritical'] }),
+  ])
   const contentInput = h('textarea', {
     class: 'admin-textarea',
     rows: '4',
     placeholder: d['admin.nexioNoticeContent'],
   })
+  const countHint = h('p', { class: 'admin-hint mono', text: '' })
+  const updateCount = (): void => {
+    countHint.textContent = `${d['admin.nexioNoticeId'].split('（')[0].split(' (')[0]} ${idInput.value.length}/80 · ${d['admin.nexioNoticeTitleField']} ${titleInput.value.length}/100 · ${d['admin.nexioNoticeContent']} ${contentInput.value.length}/4000`
+  }
+  idInput.addEventListener('input', updateCount)
+  titleInput.addEventListener('input', updateCount)
+  contentInput.addEventListener('input', updateCount)
+  updateCount()
   const status = h('p', { class: 'admin-status', role: 'status' })
   const save = h('button', {
     class: 'btn btn--primary admin-btn',
@@ -118,10 +133,12 @@ function noticeCard(d: ReturnType<typeof dict>): HTMLElement {
       status.textContent = `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`
       return
     }
-    const notice = (result.data as { notice?: { id?: string; title?: string; content?: string } | null } | null)?.notice
+    const notice = (result.data as { notice?: { id?: string; title?: string; content?: string; level?: string } | null } | null)?.notice
     idInput.value = notice?.id ?? ''
     titleInput.value = notice?.title ?? ''
     contentInput.value = notice?.content ?? ''
+    levelSelect.value = notice?.level ?? 'info'
+    updateCount()
     status.textContent = notice?.id ? '' : d['admin.nexioNoticeEmpty']
   }
 
@@ -136,11 +153,14 @@ function noticeCard(d: ReturnType<typeof dict>): HTMLElement {
           id: idInput.value.trim(),
           title: titleInput.value.trim(),
           content: contentInput.value.trim(),
+          level: levelSelect.value,
         }),
       })
       if (result.ok) {
-        const notice = (result.data as { notice?: { id?: string } } | null)?.notice
+        const notice = (result.data as { notice?: { id?: string; level?: string } } | null)?.notice
         if (notice?.id) idInput.value = notice.id
+        if (notice?.level) levelSelect.value = notice.level
+        updateCount()
         status.textContent = d['admin.nexioNoticeSaved']
       } else {
         status.textContent = `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`
@@ -168,11 +188,14 @@ function noticeCard(d: ReturnType<typeof dict>): HTMLElement {
   return h('section', { class: 'admin-block admin-notice-block' }, [
     h('h2', { class: 'admin-block__title', text: d['admin.nexioNoticeTitle'] }),
     h('p', { class: 'admin-hint', text: d['admin.nexioNoticeHint'] }),
+    h('p', { class: 'admin-hint', text: d['admin.nexioNoticeLevelHint'] }),
     h('div', { class: 'admin-grid' }, [
       field(d['admin.nexioNoticeId'], idInput),
       field(d['admin.nexioNoticeTitleField'], titleInput),
+      field(d['admin.nexioNoticeLevelLabel'], levelSelect),
       field(d['admin.nexioNoticeContent'], contentInput),
     ]),
+    countHint,
     h('div', { class: 'admin-actions' }, [save, clear]),
     status,
   ])
@@ -463,6 +486,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           type: 'text',
           value: record.summary ?? '',
           placeholder: d['admin.nexioSummary'],
+          maxLength: 300,
         })
         const version = h('input', {
           class: 'admin-input',
@@ -621,6 +645,190 @@ export function renderTextsPanel(d: ReturnType<typeof dict>): HTMLElement {
 
 export function renderFeedbackPanel(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   return h('div', { class: 'admin-nexio-wrap' }, [nexioSection(d, notify)])
+}
+
+type UpdateConfigRow = {
+  tag?: string
+  name?: string
+  notes?: string
+  force?: boolean
+  prerelease?: boolean
+  sha256?: string
+  size?: number
+  urls?: { vps?: string; gitee?: string; github?: string; lanzou?: string }
+  priority?: string[]
+}
+
+function updateCard(d: ReturnType<typeof dict>): HTMLElement {
+  const tag = h('input', { class: 'admin-input', type: 'text', placeholder: 'v2.1.0' })
+  const name = h('input', { class: 'admin-input', type: 'text', placeholder: d['admin.nexioUpdateNamePlaceholder'] })
+  const notes = h('textarea', { class: 'admin-textarea', rows: '5', placeholder: d['admin.nexioUpdateNotesPlaceholder'], maxLength: 4000 })
+  const force = h('input', { type: 'checkbox' })
+  const prerelease = h('input', { type: 'checkbox' })
+  const sha256 = h('input', { class: 'admin-input', type: 'text', placeholder: '64 位十六进制（可选）', spellcheck: 'false' })
+  const size = h('input', { class: 'admin-input', type: 'number', placeholder: 'APK 字节大小（可选）', min: '0' })
+  const priority = h('input', { class: 'admin-input', type: 'text', value: 'vps,gitee,github,lanzou' })
+  const urlInputs: Record<string, HTMLInputElement> = {
+    vps: h('input', { class: 'admin-input', type: 'url', placeholder: 'https://zenithliteaura.site/Nexio-Next/releases/v.../app.apk' }),
+    gitee: h('input', { class: 'admin-input', type: 'url', placeholder: 'https://gitee.com/.../releases/download/.../app.apk' }),
+    github: h('input', { class: 'admin-input', type: 'url', placeholder: 'https://github.com/.../releases/download/.../app.apk' }),
+    lanzou: h('input', { class: 'admin-input', type: 'url', placeholder: 'https://...lanzou...' }),
+  }
+  const status = h('p', { class: 'admin-status', role: 'status' })
+  const save = h('button', { class: 'btn btn--primary admin-btn', type: 'button', text: d['admin.nexioNoticeSave'] })
+  const clear = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioUpdateClear'] })
+
+  const fill = (cfg: UpdateConfigRow | null | undefined): void => {
+    tag.value = cfg?.tag ?? ''
+    name.value = cfg?.name ?? ''
+    notes.value = cfg?.notes ?? ''
+    force.checked = Boolean(cfg?.force)
+    prerelease.checked = Boolean(cfg?.prerelease)
+    sha256.value = cfg?.sha256 ?? ''
+    size.value = cfg?.size ? String(cfg.size) : ''
+    priority.value = (cfg?.priority ?? ['vps', 'gitee', 'github', 'lanzou']).join(',')
+    urlInputs.vps.value = cfg?.urls?.vps ?? ''
+    urlInputs.gitee.value = cfg?.urls?.gitee ?? ''
+    urlInputs.github.value = cfg?.urls?.github ?? ''
+    urlInputs.lanzou.value = cfg?.urls?.lanzou ?? ''
+  }
+
+  const load = async (): Promise<void> => {
+    const res = await request(`${NEXIO_ADMIN_API}/update`)
+    if (!res.ok) {
+      status.textContent = `${d['admin.saveFailed']}（${(res.data as { error?: string } | null)?.error ?? res.status}）`
+      return
+    }
+    fill((res.data as { update?: UpdateConfigRow | null } | null)?.update)
+  }
+  void load()
+
+  save.addEventListener('click', () => {
+    void (async () => {
+      save.setAttribute('disabled', '')
+      status.textContent = d['admin.saving']
+      const res = await request(`${NEXIO_ADMIN_API}/update`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          tag: tag.value.trim(),
+          name: name.value.trim(),
+          notes: notes.value.trim(),
+          force: force.checked,
+          prerelease: prerelease.checked,
+          sha256: sha256.value.trim(),
+          size: size.value.trim() ? Number(size.value.trim()) : 0,
+          urls: {
+            vps: urlInputs.vps.value.trim(),
+            gitee: urlInputs.gitee.value.trim(),
+            github: urlInputs.github.value.trim(),
+            lanzou: urlInputs.lanzou.value.trim(),
+          },
+          priority: priority.value.split(',').map((s) => s.trim()).filter(Boolean),
+        }),
+      })
+      if (res.ok) {
+        const u = (res.data as { update?: UpdateConfigRow } | null)?.update
+        if (u) fill(u)
+        status.textContent = d['admin.nexioUpdateSaved']
+      } else {
+        status.textContent = `${d['admin.saveFailed']}（${(res.data as { error?: string } | null)?.error ?? res.status}）`
+      }
+      save.removeAttribute('disabled')
+    })()
+  })
+
+  clear.addEventListener('click', () => {
+    void (async () => {
+      const res = await request(`${NEXIO_ADMIN_API}/update`, { method: 'DELETE' })
+      if (res.ok) {
+        fill(null)
+        status.textContent = d['admin.nexioNoticeCleared']
+      }
+    })()
+  })
+
+  // APK 直传 VPS 控件
+  const fileInput = h('input', { class: 'admin-input', type: 'file', accept: '.apk,application/vnd.android.package-archive' })
+  const uploadBtn = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioUpdateUpload'] })
+  uploadBtn.addEventListener('click', () => {
+    const file = fileInput.files?.[0]
+    if (!file) {
+      status.textContent = d['admin.nexioUpdateChooseFirst']
+      return
+    }
+    if (!tag.value.trim()) {
+      status.textContent = d['admin.nexioUpdateNeedTag']
+      return
+    }
+    void (async () => {
+      uploadBtn.setAttribute('disabled', '')
+      status.textContent = d['admin.nexioUpdateUploading']
+      const reader = new FileReader()
+      reader.onerror = () => {
+        status.textContent = d['admin.nexioUpdateUploadFailed']
+        uploadBtn.removeAttribute('disabled')
+      }
+      reader.onload = async () => {
+        try {
+          const resultStr = String(reader.result || '')
+          const base64 = resultStr.slice(resultStr.indexOf(',') + 1)
+          const res = await request(`${NEXIO_ADMIN_API}/update/upload-apk`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ tag: tag.value.trim(), base64 }),
+          })
+          if (res.ok) {
+            const data = res.data as { url: string; sha256: string; size: number }
+            urlInputs.vps.value = data.url
+            sha256.value = data.sha256
+            size.value = String(data.size)
+            status.textContent = d['admin.nexioUpdateUploaded']
+          } else {
+            status.textContent = `${d['admin.nexioUpdateUploadFailed']}（${(res.data as { error?: string } | null)?.error ?? res.status}）`
+          }
+        } finally {
+          uploadBtn.removeAttribute('disabled')
+        }
+      }
+      reader.readAsDataURL(file)
+    })()
+  })
+
+  return h('section', { class: 'admin-block admin-update-block' }, [
+    h('h2', { class: 'admin-block__title', text: d['admin.nexioUpdateTitle'] }),
+    h('p', { class: 'admin-hint', text: d['admin.nexioUpdateHint'] }),
+    h('div', { class: 'admin-grid' }, [
+      field(d['admin.nexioUpdateTag'], tag),
+      field(d['admin.nexioUpdateName'], name),
+      field(d['admin.nexioUpdatePriority'], priority),
+      field(d['admin.nexioUpdateSha256'], sha256),
+      field(d['admin.nexioUpdateSize'], size),
+      h('div', { class: 'admin-grid' }, [
+        field(d['admin.nexioUpdateForce'], h('label', { class: 'admin-check' }, [force, h('span', { text: d['admin.nexioUpdateForce'] })])),
+        field(d['admin.nexioUpdatePrerelease'], h('label', { class: 'admin-check' }, [prerelease, h('span', { text: d['admin.nexioUpdatePrerelease'] })])),
+      ]),
+      field(d['admin.nexioUpdateNotes'], notes),
+    ]),
+    h('h3', { class: 'admin-stats-sub', text: d['admin.nexioUpdateUrlsTitle'] }),
+    h('div', { class: 'admin-grid' }, [
+      field('vps（VPS 直链，优先推荐）', urlInputs.vps),
+      field('gitee（Gitee Release 直链）', urlInputs.gitee),
+      field('github（GitHub Release 直链）', urlInputs.github),
+      field('lanzou（蓝奏云分享页，网页打开下载）', urlInputs.lanzou),
+    ]),
+    h('div', { class: 'admin-block', style: 'margin-top:.8rem;padding:.75rem' }, [
+      h('h3', { class: 'admin-stats-sub', text: d['admin.nexioUpdateUploadTitle'] }),
+      h('div', { class: 'admin-actions' }, [fileInput, uploadBtn]),
+      h('p', { class: 'admin-hint', text: d['admin.nexioUpdateUploadHint'] }),
+    ]),
+    h('div', { class: 'admin-actions' }, [save, clear]),
+    status,
+  ])
+}
+
+export function renderUpdatePanel(d: ReturnType<typeof dict>): HTMLElement {
+  return h('div', { class: 'admin-nexio-wrap' }, [updateCard(d)])
 }
 
 export { ADMIN_API_BASE }

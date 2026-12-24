@@ -249,6 +249,36 @@ async function main() {
   response = await call('/admin/api/nexio/notice', { method: 'DELETE', headers: authHeaders })
   check('公告清除', response.status === 200, await response.clone().text())
 
+  // 6b) 启动公告级别（level）与自动换 ID
+  body = await readJson(await call('/admin/api/nexio/notice', { method: 'POST', headers: authHeaders, body: JSON.stringify({ title: '自检公告', content: '第一版', level: 'warning' }) }))
+  const noticeId1 = body?.notice?.id
+  check('公告 level=warning 保存', !!noticeId1 && body.notice.level === 'warning', JSON.stringify(body))
+  body = await readJson(await call('/Nexio-Next/api/notice'))
+  check('公开公告返回 level', body?.id === noticeId1 && body?.level === 'warning', JSON.stringify(body))
+  body = await readJson(await call('/admin/api/nexio/notice', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: noticeId1, title: '自检公告', content: '第二版修改内容', level: 'critical' }) }))
+  check('同 id 内容/级别变化自动换发新 id', body?.notice?.id && body.notice.id !== noticeId1 && body.notice.level === 'critical', JSON.stringify(body))
+  body = await readJson(await call('/admin/api/nexio/notice', { method: 'POST', headers: authHeaders, body: JSON.stringify({ title: 't', content: 'c', level: 'bogus' }) }))
+  check('非法 level 400', !body.ok && typeof body.error === 'string', JSON.stringify(body))
+  response = await call('/admin/api/nexio/notice', { method: 'POST', headers: authHeaders, body: JSON.stringify({ title: 't'.repeat(101), content: 'c' }) })
+  check('公告标题超 100 字 400 不截断', response.status === 400, response.status)
+  await call('/admin/api/nexio/notice', { method: 'DELETE', headers: authHeaders })
+  body = await readJson(await call('/Nexio-Next/api/notice'))
+  check('清除后公告带默认 level=info', body?.id === '' && body?.level === 'info', JSON.stringify(body))
+
+  // 6c) 版本分发公开/管理端
+  body = await readJson(await call('/Nexio-Next/api/update'))
+  check('未配置更新时返回 tag 空串', body?.tag === '', JSON.stringify(body))
+  body = await readJson(await call('/admin/api/nexio/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ tag: '2.9.9-selftest', notes: '自检更新说明', force: true, urls: { vps: 'https://example.com/app.apk' } }) }))
+  check('保存更新配置（tag 自动补 v）', body?.ok === true && body.update?.tag === 'v2.9.9-selftest' && body.update.force === true && Array.isArray(body.update.priority) && body.update.priority[0] === 'vps', JSON.stringify(body))
+  body = await readJson(await call('/Nexio-Next/api/update'))
+  check('公开 update 返回完整配置', body?.tag === 'v2.9.9-selftest' && body.force === true, JSON.stringify(body))
+  response = await call('/admin/api/nexio/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ tag: 'v1.0.0', urls: { vps: 'ftp://bad' } }) })
+  check('非法下载链接 400', response.status === 400, response.status)
+  response = await call('/admin/api/nexio/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ tag: 'v1.0.0', urls: { vps: 'https://ok.example/a.apk' }, sha256: 'nothex' }) })
+  check('非法 sha256 400', response.status === 400, response.status)
+  response = await call('/admin/api/nexio/update', { method: 'DELETE', headers: authHeaders })
+  check('清除更新配置', response.status === 200, response.status)
+
   // 7) receivetext
   body = await readJson(await post('/Nexio-Next/api/receivetext', { username: `selftest-${suffix}`, password: 'p@ss word', packId: 'hue_electricity', source: 'com.haooz.chedule.app', timestamp: Date.now() }))
   const textId = body?.id
@@ -298,8 +328,26 @@ async function main() {
   check('后台反馈列表', body?.records?.some((row) => row.id === feedbackId), JSON.stringify(body).slice(0, 200))
   body = await readJson(await call('/admin/api/nexio/feedback/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: feedbackId, status: 'in_progress', status_note: '自检', version: '0.0.0' }) }))
   check('后台反馈改状态', body?.ok === true && body.record?.status === 'in_progress', JSON.stringify(body).slice(0, 200))
+  // 摘要允许清空 + roadmap 返回 content
+  body = await readJson(await call('/admin/api/nexio/feedback/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: feedbackId, summary: '', roadmap: true }) }))
+  check('摘要传空串可清空', body?.ok === true && body.record?.summary === '' && body.record?.roadmap === true, JSON.stringify(body).slice(0, 200))
   body = await readJson(await call('/Nexio-Next/api/feedback/roadmap'))
-  check('未公开时不进 roadmap', !body?.records?.some((row) => row.id === feedbackId), JSON.stringify(body).slice(0, 160))
+  const rmItem = body?.records?.find((row) => row.id === feedbackId)
+  check('roadmap 返回 content 正文', typeof rmItem?.content === 'string' && rmItem.content.length >= 5, JSON.stringify(rmItem).slice(0, 160))
+
+  // 空标题提交 + 超限明确 400
+  body = await readJson(await post('/Nexio-Next/api/feedback', { device_id: `selftest_fb_${suffix}`, type: 'feature', title: '', content: `空标题正文第一行二十个字自检标题\n第二行 ${suffix}` }))
+  const emptyFbId = body?.id
+  check('标题留空可直接提交', !!emptyFbId, JSON.stringify(body))
+  if (emptyFbId) {
+    await call('/admin/api/nexio/feedback/delete', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: emptyFbId }) })
+  }
+  response = await post('/Nexio-Next/api/feedback', { device_id: `selftest_fb_${suffix}`, type: 'bug', title: '题'.repeat(81), content: '正文内容五个字以上' })
+  check('标题超 80 字返回 400 文案', response.status === 400 && (await response.text()).includes('80'), response.status)
+  response = await post('/Nexio-Next/api/feedback', { device_id: `selftest_fb_${suffix}`, type: 'bug', title: 'ok', content: '文'.repeat(2001) })
+  check('正文超 2000 字返回 400 文案', response.status === 400 && (await response.text()).includes('2000'), response.status)
+  response = await post('/Nexio-Next/api/feedback', { device_id: `selftest_fb_${suffix}`, type: 'bug', title: 'ok', content: '正文内容五个字以上', email: 'a'.repeat(121) })
+  check('邮箱超 120 字返回 400 文案', response.status === 400 && (await response.text()).includes('120'), response.status)
   body = await readJson(await call('/Nexio-Next/api/feedback/mine?device_id=' + `selftest_fb_${suffix}`))
   check('客户端可查自己的反馈', body?.records?.some((row) => row.id === feedbackId), JSON.stringify(body).slice(0, 200))
   response = await post('/Nexio-Next/api/feedback/delete', { id: feedbackId, device_id: 'other_device_xxxx' })

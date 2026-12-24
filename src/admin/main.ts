@@ -15,11 +15,11 @@ import { setLang, applyTheme, state, subscribe } from '../store'
 import type { Lang } from '../types'
 import { renderLogin } from './login'
 import { renderPanel, resetPanelCache, setPanelRerender } from './panel'
-import { renderFeedbackPanel, renderNoticePanel, renderStatsPanel, renderTextsPanel } from './nexio-panel'
+import { renderFeedbackPanel, renderNoticePanel, renderStatsPanel, renderTextsPanel, renderUpdatePanel } from './nexio-panel'
 
 const LANGS: Lang[] = ['zh', 'en']
 const LANG_LABELS: Record<Lang, string> = { zh: '中', en: 'EN' }
-type AdminView = 'home' | 'links' | 'nexio-feedback' | 'nexio-texts' | 'nexio-stats' | 'nexio-notice'
+type AdminView = 'home' | 'links' | 'nexio-feedback' | 'nexio-texts' | 'nexio-stats' | 'nexio-notice' | 'nexio-update'
 let view: AdminView = 'home'
 let panelRenderVersion = 0
 
@@ -150,6 +150,7 @@ function panelShell(): HTMLElement {
     navLink(d, d['admin.navTexts'], 'nexio-texts', d['admin.navTextsDesc'], view === 'nexio-texts'),
     navLink(d, d['admin.navStats'], 'nexio-stats', d['admin.navStatsDesc'], view === 'nexio-stats'),
     navLink(d, d['admin.navNotice'], 'nexio-notice', d['admin.navNoticeDesc'], view === 'nexio-notice'),
+    navLink(d, d['admin.navUpdate'], 'nexio-update', d['admin.navUpdateDesc'], view === 'nexio-update'),
   ])
 
   if (view === 'home') {
@@ -172,6 +173,7 @@ function panelShell(): HTMLElement {
     'nexio-texts': d['admin.navTexts'],
     'nexio-stats': d['admin.navStats'],
     'nexio-notice': d['admin.navNotice'],
+    'nexio-update': d['admin.navUpdate'],
   }
   const title = titles[view]
   let body: HTMLElement
@@ -189,8 +191,10 @@ function panelShell(): HTMLElement {
     body = renderTextsPanel(d)
   } else if (view === 'nexio-stats') {
     body = renderStatsPanel(d)
-  } else {
+  } else if (view === 'nexio-notice') {
     body = renderNoticePanel(d)
+  } else {
+    body = renderUpdatePanel(d)
   }
 
   return h('main', { class: 'admin-shell admin-shell--panel' }, [
@@ -267,7 +271,7 @@ async function loadSession(): Promise<void> {
 function viewFromHash(): AdminView {
   const h = location.hash.replace(/^#/, '')
   if (h === 'nexio') return 'nexio-feedback'
-  if (h === 'links' || h === 'nexio-feedback' || h === 'nexio-texts' || h === 'nexio-stats' || h === 'nexio-notice') {
+  if (h === 'links' || h === 'nexio-feedback' || h === 'nexio-texts' || h === 'nexio-stats' || h === 'nexio-notice' || h === 'nexio-update') {
     return h
   }
   return 'home'
