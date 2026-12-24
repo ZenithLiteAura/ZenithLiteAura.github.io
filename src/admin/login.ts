@@ -17,6 +17,12 @@ interface LoginErrorBody {
   message?: string
 }
 
+export interface AdminLoginSuccess {
+  expiresAt: number | null
+  username: string
+  role: 'full' | 'apk'
+}
+
 function createWidget(): CapWidget {
   const widget = document.createElement('cap-widget')
   widget.id = 'admin-cap'
@@ -26,7 +32,7 @@ function createWidget(): CapWidget {
   return widget
 }
 
-export function renderLogin(onSuccess: (expiresAt: number | null) => void): HTMLElement {
+export function renderLogin(onSuccess: (info: AdminLoginSuccess) => void): HTMLElement {
   const d = dict(state.lang)
   const widget = createWidget()
 
@@ -87,11 +93,15 @@ export function renderLogin(onSuccess: (expiresAt: number | null) => void): HTML
         body: JSON.stringify({ username: username.value, password: password.value, capToken: token }),
       })
       const data = (await response.json().catch(() => null)) as
-        | (LoginErrorBody & { ok?: boolean; expiresAt?: number })
+        | (LoginErrorBody & { ok?: boolean; expiresAt?: number; username?: string; role?: string })
         | null
 
       if (response.ok && data?.ok) {
-        onSuccess(data.expiresAt ?? null)
+        onSuccess({
+          expiresAt: data.expiresAt ?? null,
+          username: data.username ?? '',
+          role: data.role === 'apk' ? 'apk' : 'full',
+        })
         return
       }
 

@@ -20,6 +20,16 @@ import {
   SESSION_COOKIE_PATH,
   SESSION_TTL_SECONDS,
 } from './admin-shared.ts'
+import {
+  ADMIN_TOKEN_PREFIX,
+  hashApiToken,
+  isAdminRole,
+  readAdminAccounts,
+  readApiTokens,
+  verifyAdminPassword,
+  type AdminIdentity,
+  type AdminRole,
+} from './admin-accounts.ts'
 
 /**
  * 管理后台 API。运行时无关：本地由 Vite dev 中间件挂载，线上由 Cloudflare Worker 挂载。
@@ -82,22 +92,48 @@ async function hmac(keyBytes: Uint8Array, data: string): Promise<Uint8Array> {
 
 /* ------------------------------- 会话 ------------------------------- */
 
-export async function signSession(env: ServerEnv, now = Date.now()): Promise<{ token: string; expiresAt: number }> {
+interface SessionClaims {
+  iat: number
+  exp: number
+  /** 额外管理员账户的用户名；环境变量主管理员签发时也会写入。 */
+  sub?: string
+  /** full：完整后台；apk：仅版本分发 / APK 管理。旧会话缺省按 full 处理。 */
+  role?: AdminRole
+}
+
+export async function signSession(
+  env: ServerEnv,
+  now = Date.now(),
+  subject?: AdminIdentity,
+): Promise<{ token: string; expiresAt: number }> {
   const expiresAt = now + SESSION_TTL_SECONDS * 1000
-  const payload = toBase64Url(encoder.encode(JSON.stringify({ iat: now, exp: expiresAt })))
+  const claims: SessionClaims = { iat: now, exp: expiresAt }
+  if (subject) {
+    claims.sub = subject.username
+    claims.role = subject.role
+  }
+  const payload = toBase64Url(encoder.encode(JSON.stringify(claims)))
   const signature = toBase64Url(await hmac(await sessionKey(env), payload))
   return { token: `${payload}.${signature}`, expiresAt }
 }
 
-async function verifySession(env: ServerEnv, token: string): Promise<{ iat: number; exp: number } | null> {
+async function verifySession(env: ServerEnv, token: string): Promise<SessionClaims | null> {
   const [payload, signature] = token.split('.')
   if (!payload || !signature) return null
   const expected = toBase64Url(await hmac(await sessionKey(env), payload))
   if (!constantTimeEqual(expected, signature)) return null
   try {
-    const data = JSON.parse(new TextDecoder().decode(fromBase64Url(payload))) as { iat?: number; exp?: number }
+    const data = JSON.parse(new TextDecoder().decode(fromBase64Url(payload))) as {
+      iat?: unknown
+      exp?: unknown
+      sub?: unknown
+      role?: unknown
+    }
     if (typeof data.exp !== 'number' || data.exp < Date.now()) return null
-    return { iat: data.iat ?? 0, exp: data.exp }
+    const role = data.role === undefined ? 'full' : data.role
+    if (!isAdminRole(role)) return null
+    const sub = typeof data.sub === 'string' ? data.sub : undefined
+    return { iat: typeof data.iat === 'number' ? data.iat : 0, exp: data.exp, sub, role }
   } catch {
     return null
   }
@@ -121,9 +157,38 @@ export function sessionCookie(request: Request, value: string, maxAge: number, p
 
 /** 供内容接口复用：只有带有效会话 cookie 才算登录。 */
 export async function hasAdminSession(request: Request, env: ServerEnv): Promise<boolean> {
+  return (await sessionIdentity(request, env)) !== null
+}
+
+async function sessionIdentity(request: Request, env: ServerEnv): Promise<AdminIdentity | null> {
   const token = readCookie(request, SESSION_COOKIE)
-  if (!token) return false
-  return (await verifySession(env, token)) !== null
+  if (!token) return null
+  const payload = await verifySession(env, token)
+  if (!payload) return null
+  return {
+    username: payload.sub || env.ADMIN_USERNAME || DEFAULT_ADMIN_USERNAME,
+    role: payload.role ?? 'full',
+  }
+}
+
+async function bearerIdentity(request: Request, env: ServerEnv): Promise<AdminIdentity | null> {
+  const header = request.headers.get('authorization')
+  if (!header || !env.ADMIN_KV) return null
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim())
+  if (!match || !match[1].startsWith(ADMIN_TOKEN_PREFIX)) return null
+  const digest = await hashApiToken(match[1])
+  const tokens = await readApiTokens(env.ADMIN_KV)
+  for (const token of tokens) {
+    if (constantTimeEqual(token.token_sha256, digest)) {
+      return { username: token.name, role: token.role }
+    }
+  }
+  return null
+}
+
+/** 请求身份：浏览器会话 cookie，或 `Authorization: Bearer zla_pat_...` API Token。 */
+async function resolveAdminIdentity(request: Request, env: ServerEnv): Promise<AdminIdentity | null> {
+  return (await sessionIdentity(request, env)) ?? (await bearerIdentity(request, env))
 }
 
 /* --------------------------- 凭据与限流 --------------------------- */
@@ -136,7 +201,7 @@ export async function hasAdminSession(request: Request, env: ServerEnv): Promise
  * 不能因为用户名不对就提前返回，否则时序上能区分出「用户名对了」。
  * 用户名没配就落在默认值 `admin` 上。
  */
-async function credentialsMatch(
+async function legacyCredentialsMatch(
   env: ServerEnv,
   providedUser: string,
   providedPassword: string,
@@ -155,6 +220,34 @@ async function credentialsMatch(
     toBase64Url(await hmac(key, `password|${expectedPassword}`)),
   )
   return userOk && passwordOk
+}
+
+async function kvCredentialsMatch(
+  env: ServerEnv,
+  providedUser: string,
+  providedPassword: string,
+): Promise<AdminIdentity | null> {
+  if (!env.ADMIN_KV || !providedUser || !providedPassword) return null
+  const accounts = await readAdminAccounts(env.ADMIN_KV)
+  const target = accounts.find((account) => account.username === providedUser)
+  if (target) {
+    const ok = await verifyAdminPassword(providedPassword, target.password_hash)
+    return ok ? { username: target.username, role: target.role } : null
+  }
+  // 用户名不匹配时也跑一次同等强度的 PBKDF2，避免通过响应耗时判断账户是否存在
+  if (accounts[0]) await verifyAdminPassword(providedPassword, accounts[0].password_hash)
+  return null
+}
+
+async function authenticateAdmin(
+  env: ServerEnv,
+  providedUser: string,
+  providedPassword: string,
+): Promise<AdminIdentity | null> {
+  if (await legacyCredentialsMatch(env, providedUser, providedPassword)) {
+    return { username: env.ADMIN_USERNAME || DEFAULT_ADMIN_USERNAME, role: 'full' }
+  }
+  return kvCredentialsMatch(env, providedUser, providedPassword)
 }
 
 function clientIp(request: Request): string {
@@ -266,13 +359,14 @@ async function login(request: Request, env: ServerEnv): Promise<Response> {
   const providedUser = String(body.username ?? '').trim()
   const providedPassword = String(body.password ?? '').trim()
 
-  if (!(await credentialsMatch(env, providedUser, providedPassword))) {
+  const identity = await authenticateAdmin(env, providedUser, providedPassword)
+  if (!identity) {
     return fail()
   }
 
   await clearFailures(kv, ip)
-  const { token, expiresAt } = await signSession(env)
-  return jsonResponse({ ok: true, expiresAt }, 200, {
+  const { token, expiresAt } = await signSession(env, Date.now(), identity)
+  return jsonResponse({ ok: true, expiresAt, username: identity.username, role: identity.role }, 200, {
     'set-cookie': sessionCookie(request, token, SESSION_TTL_SECONDS),
   })
 }
@@ -289,6 +383,8 @@ async function session(request: Request, env: ServerEnv): Promise<Response> {
     authenticated: Boolean(payload),
     configured: true,
     expiresAt: payload?.exp ?? null,
+    username: payload ? (payload.sub || env.ADMIN_USERNAME || DEFAULT_ADMIN_USERNAME) : null,
+    role: payload ? (payload.role ?? 'full') : null,
   })
 }
 
@@ -314,8 +410,14 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
   // Nexio Next 管理端专用会话（Path=/admin），用于后台页面读写反馈
   if (route === 'nexio/session') {
     if (method !== 'GET') return jsonResponse({ error: 'method_not_allowed' }, 405)
-    if (!(await hasAdminSession(request, env))) return jsonResponse({ authenticated: false }, 200)
-    return jsonResponse({ authenticated: true, ok: true }, 200)
+    const identity = await resolveAdminIdentity(request, env)
+    if (!identity) return jsonResponse({ authenticated: false }, 200)
+    return jsonResponse({
+      authenticated: true,
+      ok: true,
+      username: identity.username,
+      role: identity.role,
+    }, 200)
   }
 
   // 需要登录的路由：内容读写 + 快照刷新/导入（必须有效会话，否则任何人都能改站点内容）
@@ -326,13 +428,15 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     if (!allowed.includes(method)) {
       return jsonResponse({ error: 'method_not_allowed' }, 405)
     }
-    if (!(await hasAdminSession(request, env))) {
+    const identity = await resolveAdminIdentity(request, env)
+    if (!identity) {
       return jsonResponse({ error: 'unauthorized' }, 401)
     }
     const origin = request.headers.get('origin')
     if (method !== 'GET' && origin && origin !== new URL(request.url).origin) {
       return jsonResponse({ error: 'forbidden' }, 403)
     }
+    if (identity.role !== 'full') return jsonResponse({ error: 'forbidden' }, 403)
     if (!env.ADMIN_KV) {
       const missingKv = missingConfig(env)
       return jsonResponse(
@@ -361,7 +465,18 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     route.startsWith('nexio/feedback')
   ) {
     const { handleNexioAdmin } = await import('../nexionext/nexio-api.ts')
-    if (!(await hasAdminSession(request, env))) return jsonResponse({ error: 'unauthorized' }, 401)
+    const identity = await resolveAdminIdentity(request, env)
+    if (!identity) return jsonResponse({ error: 'unauthorized' }, 401)
+    if (identity.role !== 'full') {
+      const apkRoutes = new Set([
+        'nexio/update',
+        'nexio/update/upload-apk',
+        'nexio/update/activate',
+        'nexio/update/history',
+        'nexio/update/history/delete',
+      ])
+      if (!apkRoutes.has(route)) return jsonResponse({ error: 'forbidden' }, 403)
+    }
     const allowed =
       route === 'nexio/stats'
         ? ['GET']

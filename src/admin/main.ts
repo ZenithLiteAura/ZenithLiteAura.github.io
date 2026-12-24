@@ -29,6 +29,8 @@ interface SessionState {
   configured: boolean
   expiresAt: number | null
   missing: string[]
+  username: string
+  role: 'full' | 'apk'
 }
 
 let session: SessionState = {
@@ -37,6 +39,8 @@ let session: SessionState = {
   configured: true,
   expiresAt: null,
   missing: [],
+  username: '',
+  role: 'full',
 }
 
 const root = document.getElementById('app') ?? document.body.appendChild(document.createElement('div'))
@@ -144,20 +148,24 @@ function panelShell(): HTMLElement {
   const d = dict(state.lang)
   const expires = session.expiresAt ? formatExpiry(session.expiresAt) : '—'
 
-  const homeCards = h('div', { class: 'admin-nav-grid' }, [
-    navLink(d, d['admin.navLinks'], 'links', d['admin.navLinksDesc'], view === 'links'),
-    navLink(d, d['admin.navNexio'], 'nexio-feedback', d['admin.navNexioDesc'], view === 'nexio-feedback'),
-    navLink(d, d['admin.navTexts'], 'nexio-texts', d['admin.navTextsDesc'], view === 'nexio-texts'),
-    navLink(d, d['admin.navStats'], 'nexio-stats', d['admin.navStatsDesc'], view === 'nexio-stats'),
-    navLink(d, d['admin.navNotice'], 'nexio-notice', d['admin.navNoticeDesc'], view === 'nexio-notice'),
-    navLink(d, d['admin.navUpdate'], 'nexio-update', d['admin.navUpdateDesc'], view === 'nexio-update'),
-  ])
+  const cards: HTMLElement[] = []
+  if (session.role !== 'apk') {
+    cards.push(
+      navLink(d, d['admin.navLinks'], 'links', d['admin.navLinksDesc'], view === 'links'),
+      navLink(d, d['admin.navNexio'], 'nexio-feedback', d['admin.navNexioDesc'], view === 'nexio-feedback'),
+      navLink(d, d['admin.navTexts'], 'nexio-texts', d['admin.navTextsDesc'], view === 'nexio-texts'),
+      navLink(d, d['admin.navStats'], 'nexio-stats', d['admin.navStatsDesc'], view === 'nexio-stats'),
+      navLink(d, d['admin.navNotice'], 'nexio-notice', d['admin.navNoticeDesc'], view === 'nexio-notice'),
+    )
+  }
+  cards.push(navLink(d, d['admin.navUpdate'], 'nexio-update', d['admin.navUpdateDesc'], view === 'nexio-update'))
+  const homeCards = h('div', { class: 'admin-nav-grid' }, cards)
 
   if (view === 'home') {
     return h('main', { class: 'admin-shell admin-shell--panel' }, [
       adminTopbar(d, d['admin.panelTitle'], false),
       h('div', { class: 'admin-session-row' }, [
-        h('p', { class: 'admin-sub', text: `${d['admin.sessionExpires']}：${expires}` }),
+        h('p', { class: 'admin-sub', text: `${session.username ? session.username + ' · ' : ''}${d['admin.sessionExpires']}：${expires}` }),
         h('div', { class: 'admin-head__actions' }, [viewSiteButton(d, '/', d['admin.viewSite']), signOutButton(d)]),
       ]),
       h('section', { class: 'admin-nav-section' }, [
@@ -211,7 +219,7 @@ async function signOutRequest(): Promise<void> {
   }
   resetPanelCache()
   view = 'home'
-  session = { status: 'ready', authenticated: false, configured: true, expiresAt: null, missing: [] }
+  session = { status: 'ready', authenticated: false, configured: true, expiresAt: null, missing: [], username: '', role: 'full' }
   render()
 }
 
@@ -242,6 +250,10 @@ function render(): void {
     return
   }
   if (session.authenticated) {
+    if (session.role === 'apk' && view !== 'home' && view !== 'nexio-update') {
+      view = 'nexio-update'
+      try { history.replaceState({ view }, '', location.pathname + '#nexio-update') } catch { /* ignore */ }
+    }
     try {
       root.replaceChildren(panelShell())
     } catch (error) {
@@ -250,8 +262,8 @@ function render(): void {
     }
     return
   }
-  root.replaceChildren(shell(d['admin.title'], renderLogin((expiresAt) => {
-    session = { status: 'ready', authenticated: true, configured: true, expiresAt, missing: [] }
+  root.replaceChildren(shell(d['admin.title'], renderLogin((info) => {
+    session = { status: 'ready', authenticated: true, configured: true, expiresAt: info.expiresAt, missing: [], username: info.username, role: info.role }
     render()
   })))
 }
@@ -260,10 +272,25 @@ async function loadSession(): Promise<void> {
   try {
     const response = await fetch(`${ADMIN_API_BASE}session`, { cache: 'no-store' })
     if (!response.ok) throw new Error(String(response.status))
-    const data = (await response.json()) as { authenticated?: boolean; configured?: boolean; expiresAt?: number | null; missing?: string[] }
-    session = { status: 'ready', authenticated: Boolean(data.authenticated), configured: data.configured !== false, expiresAt: data.expiresAt ?? null, missing: data.missing ?? [] }
+    const data = (await response.json()) as {
+      authenticated?: boolean
+      configured?: boolean
+      expiresAt?: number | null
+      missing?: string[]
+      username?: string | null
+      role?: string | null
+    }
+    session = {
+      status: 'ready',
+      authenticated: Boolean(data.authenticated),
+      configured: data.configured !== false,
+      expiresAt: data.expiresAt ?? null,
+      missing: data.missing ?? [],
+      username: data.username ?? '',
+      role: data.role === 'apk' ? 'apk' : 'full',
+    }
   } catch {
-    session = { status: 'no-backend', authenticated: false, configured: true, expiresAt: null, missing: [] }
+    session = { status: 'no-backend', authenticated: false, configured: true, expiresAt: null, missing: [], username: '', role: 'full' }
   }
   render()
 }
