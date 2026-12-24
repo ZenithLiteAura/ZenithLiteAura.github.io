@@ -888,7 +888,9 @@ async function pruneUpdateHistory(env: Env, entries: UpdateHistoryEntry[]): Prom
 
 /** 根据文件名猜版本号，猜不到用日期时间生成 tag。 */
 function deriveTagFromFile(fileName: string): string {
-  const m = /(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)/.exec(fileName)
+  // 先去掉 .apk 扩展名，避免预发布后缀（如 -beta.1）把 .apk 一起吃进 tag
+  const stem = fileName.replace(/\.apk$/i, '')
+  const m = /(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)/.exec(stem)
   if (m) {
     const normalized = normalizeTag(m[1])
     if (normalized) return normalized
