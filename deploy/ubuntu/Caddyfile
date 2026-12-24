@@ -71,3 +71,26 @@ zenithliteaura.site {
 		format json
 	}
 }
+
+# Beszel 监控面板（反向代理到 127.0.0.1:8090，Hub 本身仅监听回环）
+status.zenithliteaura.site {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8090 {
+		transport http {
+			read_timeout 120s
+			write_timeout 120s
+		}
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	log {
+		output stderr
+		format json
+	}
+}
