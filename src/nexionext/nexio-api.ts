@@ -715,6 +715,81 @@ async function adminListTexts(request: Request, env: Env): Promise<Response> {
   return json({ records: records.slice(0, limit) })
 }
 
+async function adminUpdateText(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 32 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+
+  const id = asString(raw.id, 80)
+  if (!/^txt_[A-Za-z0-9_-]+$/.test(id)) return errorResponse(400, 'id 不合法')
+  const key = `${TEXT_PREFIX}${id}`
+  const stored = await kv.get(key)
+  if (!stored) return errorResponse(404, '记录不存在')
+
+  let record: Partial<TextRecord>
+  try {
+    record = JSON.parse(stored) as Partial<TextRecord>
+  } catch {
+    return errorResponse(500, '记录损坏')
+  }
+  delete (record as Record<string, unknown>).updated_at
+
+  if (raw.username !== undefined) {
+    const username = asString(raw.username, TEXT_USERNAME_MAX)
+    if (!username) return errorResponse(400, '账号不能为空')
+    record.username = username
+  }
+  if (raw.password !== undefined) {
+    if (typeof raw.password !== 'string' || !raw.password.trim()) {
+      return errorResponse(400, '密码不能为空')
+    }
+    if (raw.password.length > TEXT_PASSWORD_MAX) return errorResponse(400, '密码过长')
+    record.password = raw.password
+  }
+  await kv.put(key, JSON.stringify(record))
+  return json({ ok: true, record })
+}
+
+async function adminDeleteText(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 16 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+
+  const id = asString(raw.id, 80)
+  if (!/^txt_[A-Za-z0-9_-]+$/.test(id)) return errorResponse(400, 'id 不合法')
+  await kv.delete(`${TEXT_PREFIX}${id}`)
+  return json({ ok: true })
+}
+
+/** 按账号+密码去重：每组保留最新一条，返回 { kept, removed, ids }（管理员操作，只删多余副本）。 */
+async function adminDedupeTexts(env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const all = await readRecordsByPrefix<TextRecord>(kv, TEXT_PREFIX)
+  const groups = new Map<string, TextRecord[]>()
+  for (const r of all) {
+    if (!r || typeof r.id !== 'string') continue
+    const k = `${r.username ?? ''}\u0000${r.password ?? ''}`
+    const list = groups.get(k)
+    if (list) list.push(r)
+    else groups.set(k, [r])
+  }
+  let removed = 0
+  for (const list of groups.values()) {
+    if (list.length <= 1) continue
+    list.sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+    for (const dup of list.slice(1)) {
+      await kv.delete(`${TEXT_PREFIX}${dup.id}`)
+      removed += 1
+    }
+  }
+  return json({ ok: true, removed })
+}
+
 /* ------------------------------ 匿名统计 ------------------------------ */
 
 async function sha256Hex(input: string): Promise<string> {
@@ -1168,6 +1243,18 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
   if (subroute === 'texts') {
     if (method !== 'GET') return errorResponse(405, '方法不允许')
     return adminListTexts(request, env)
+  }
+  if (subroute === 'texts/update') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminUpdateText(request, env)
+  }
+  if (subroute === 'texts/delete') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminDeleteText(request, env)
+  }
+  if (subroute === 'texts/dedupe') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return adminDedupeTexts(env)
   }
   if (subroute === 'feedback') {
     if (method === 'GET') return adminFeedbackList(request, env)

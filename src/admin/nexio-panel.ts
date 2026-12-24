@@ -7,6 +7,7 @@ type FeedbackRow = {
   type: 'bug' | 'feature'
   title: string
   content: string
+  email?: string
   summary?: string
   status: string
   status_label: string
@@ -267,26 +268,87 @@ function textsCard(d: ReturnType<typeof dict>): HTMLElement {
     type: 'button',
     text: d['admin.nexioRefresh'],
   })
+  const dedupe = h('button', {
+    class: 'btn btn--ghost admin-btn',
+    type: 'button',
+    text: d['admin.nexioTextsDedupe'],
+  })
+  const status = h('p', { class: 'admin-status', role: 'status' })
+  let items: UploadedText[] = []
+  const editing = new Set<string>()
 
-  const load = async (): Promise<void> => {
-    const result = await request(`${NEXIO_ADMIN_API}/texts?limit=50`)
-    if (!result.ok) {
-      list.replaceChildren(
-        h('p', {
-          class: 'admin-hint',
-          text: `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`,
-        }),
-      )
-      return
-    }
-    const records = (result.data as { records?: UploadedText[] } | null)?.records ?? []
-    if (!records.length) {
+  const paint = (): void => {
+    if (!items.length) {
       list.replaceChildren(h('p', { class: 'admin-hint', text: d['admin.nexioTextsEmpty'] }))
       return
     }
     list.replaceChildren(
-      ...records.map((record) =>
-        h('article', { class: 'admin-block admin-nexio-item' }, [
+      ...items.map((record) => {
+        if (editing.has(record.id)) {
+          const uInput = h('input', { class: 'admin-input', type: 'text', value: record.username })
+          const pInput = h('input', { class: 'admin-input', type: 'text', value: record.password })
+          const save = h('button', { class: 'btn btn--primary admin-btn', type: 'button', text: d['admin.save'] })
+          const cancel = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioCancelEdit'] })
+          cancel.addEventListener('click', () => {
+            editing.delete(record.id)
+            paint()
+          })
+          save.addEventListener('click', () => {
+            void (async () => {
+              save.setAttribute('disabled', '')
+              const res = await request(`${NEXIO_ADMIN_API}/texts/update`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ id: record.id, username: uInput.value.trim(), password: pInput.value }),
+              })
+              if (res.ok) {
+                const rec = (res.data as { record?: UploadedText } | null)?.record
+                const idx = items.findIndex((x) => x.id === record.id)
+                if (idx >= 0 && rec) items[idx] = { ...items[idx], ...rec }
+                editing.delete(record.id)
+                status.textContent = d['admin.nexioTextsSaved']
+                paint()
+              } else {
+                status.textContent = `${d['admin.saveFailed']}（${(res.data as { error?: string } | null)?.error ?? res.status}）`
+                save.removeAttribute('disabled')
+              }
+            })()
+          })
+          return h('article', { class: 'admin-block admin-nexio-item' }, [
+            h('div', { class: 'admin-texts-edit-grid' }, [
+              field(d['admin.nexioTextsUsername'], uInput),
+              field(d['admin.nexioTextsPassword'], pInput),
+            ]),
+            h('div', { class: 'admin-actions' }, [save, cancel]),
+          ])
+        }
+
+        const editBtn = h('button', { class: 'btn btn--ghost admin-btn admin-btn--sm', type: 'button', text: d['admin.nexioEdit'] })
+        const delBtn = h('button', { class: 'btn btn--ghost admin-btn admin-btn--sm admin-btn--danger', type: 'button', text: d['admin.nexioDelete'] })
+        editBtn.addEventListener('click', () => {
+          editing.add(record.id)
+          paint()
+        })
+        delBtn.addEventListener('click', () => {
+          if (!confirm(d['admin.nexioTextsDeleteConfirm'])) return
+          void (async () => {
+            const res = await request(`${NEXIO_ADMIN_API}/texts/delete`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: record.id }),
+            })
+            if (res.ok) {
+              items = items.filter((x) => x.id !== record.id)
+              editing.delete(record.id)
+              status.textContent = d['admin.nexioTextsDeleted']
+              paint()
+            } else {
+              status.textContent = `${d['admin.saveFailed']}（${(res.data as { error?: string } | null)?.error ?? res.status}）`
+            }
+          })()
+        })
+
+        return h('article', { class: 'admin-block admin-nexio-item admin-texts-row' }, [
           h('div', { class: 'admin-texts-main' }, [
             h('div', { class: 'admin-texts-cred' }, [
               h('span', { class: 'admin-texts-label mono', text: d['admin.nexioTextsUsername'] }),
@@ -297,18 +359,39 @@ function textsCard(d: ReturnType<typeof dict>): HTMLElement {
               h('strong', { class: 'admin-texts-value', text: record.password || '—' }),
             ]),
           ]),
-          h('p', {
-            class: 'admin-texts-meta mono',
-            text: `packId ${record.packId || '—'} · source ${record.source || '—'}`,
-          }),
-          h('p', {
-            class: 'admin-texts-meta mono',
-            text: `${d['admin.nexioTextsTimestamp']} ${record.timestamp || '—'} · ${d['admin.nexioTextsCreatedAt']} ${record.created_at || '—'}`,
-          }),
-        ]),
-      ),
+          h('div', { class: 'admin-actions admin-texts-ops' }, [editBtn, delBtn]),
+        ])
+      }),
     )
   }
+
+  const load = async (): Promise<void> => {
+    const result = await request(`${NEXIO_ADMIN_API}/texts?limit=100`)
+    if (!result.ok) {
+      list.replaceChildren(
+        h('p', {
+          class: 'admin-hint',
+          text: `${d['admin.saveFailed']}（${(result.data as { error?: string } | null)?.error ?? result.status}）`,
+        }),
+      )
+      return
+    }
+    items = (result.data as { records?: UploadedText[] } | null)?.records ?? []
+    paint()
+  }
+
+  dedupe.addEventListener('click', () => {
+    void (async () => {
+      const res = await request(`${NEXIO_ADMIN_API}/texts/dedupe`, { method: 'POST' })
+      if (res.ok) {
+        const removed = (res.data as { removed?: number } | null)?.removed ?? 0
+        status.textContent = `${d['admin.nexioTextsDedupeDone']}（${removed}）`
+        await load()
+      } else {
+        status.textContent = `${d['admin.saveFailed']}（${(res.data as { error?: string } | null)?.error ?? res.status}）`
+      }
+    })()
+  })
 
   refresh.addEventListener('click', () => void load())
   void load()
@@ -316,9 +399,10 @@ function textsCard(d: ReturnType<typeof dict>): HTMLElement {
   return h('section', { class: 'admin-block admin-texts-block' }, [
     h('div', { class: 'admin-block__head' }, [
       h('h2', { class: 'admin-block__title', text: d['admin.nexioTextsTitle'] }),
-      refresh,
+      h('div', { class: 'admin-actions' }, [dedupe, refresh]),
     ]),
     h('p', { class: 'admin-hint', text: d['admin.nexioTextsHint'] }),
+    status,
     list,
   ])
 }
@@ -355,7 +439,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
       if (statusVal && r.status !== statusVal) return false
       if (typeVal && r.type !== typeVal) return false
       if (q) {
-        const hay = `${r.title} ${r.content} ${r.id} ${r.status_label ?? ''} ${r.status_note ?? ''}`.toLowerCase()
+        const hay = `${r.title} ${r.content} ${r.email ?? ''} ${r.id} ${r.status_label ?? ''} ${r.status_note ?? ''}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -407,6 +491,10 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
             h('div', { class: 'admin-nexio-titlewrap' }, [
               h('strong', { text: record.title }),
               h('span', { class: 'admin-hint mono', text: `${d['admin.nexioId']} ${record.id} · ${d['admin.nexioCreated']} ${record.created_at}` }),
+              h('span', {
+                class: 'admin-nexio-email',
+                text: `${d['admin.nexioEmail']}：${record.email && record.email.trim() ? record.email.trim() : d['admin.nexioNoEmail']}`,
+              }),
             ]),
             h('span', { class: 'admin-nexio-status' }, [badge]),
           ]),

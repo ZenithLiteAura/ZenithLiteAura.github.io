@@ -256,6 +256,16 @@ async function main() {
   body = await readJson(await call('/admin/api/nexio/texts?limit=50', { headers: { cookie } }))
   check('后台可列出上传文本', body?.records?.some((row) => row.id === textId && row.username === `selftest-${suffix}` && row.password === 'p@ss word'), JSON.stringify(body).slice(0, 220))
 
+  // 7b) 文本编辑 / 去重 / 删除
+  body = await readJson(await call('/admin/api/nexio/texts/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: textId, username: `edited-${suffix}`, password: 'editedPw' }) }))
+  check('文本编辑 update', body?.ok === true && body.record?.username === `edited-${suffix}` && body.record?.password === 'editedPw', JSON.stringify(body))
+  body = await readJson(await call('/admin/api/nexio/texts/dedupe', { method: 'POST', headers: authHeaders }))
+  check('文本去重 dedupe', body?.ok === true && typeof body.removed === 'number', JSON.stringify(body))
+  response = await call('/admin/api/nexio/texts/delete', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: textId }) })
+  check('文本删除 delete', response.status === 200, response.status)
+  body = await readJson(await call('/admin/api/nexio/texts?limit=100', { headers: { cookie } }))
+  check('删除后列表不含该条', !body?.records?.some((row) => row.id === textId), textId)
+
   // 8) Nexio 匿名统计
   for (const device of [`selftest_a_${suffix}`, `selftest_b_${suffix}`]) {
     for (const eventType of ['install', 'active']) {

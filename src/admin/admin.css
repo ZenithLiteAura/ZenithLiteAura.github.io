@@ -384,6 +384,13 @@
 .admin-texts-cred{ display:flex; align-items:baseline; gap:.5rem; min-width:0; flex-wrap:wrap }
 .admin-texts-label{ font-size:.64rem; letter-spacing:.08em; text-transform:uppercase; color:var(--text-3) }
 .admin-texts-value{ font-family:var(--font-mono); font-size:1rem; font-weight:600; color:var(--text); word-break:break-all }
+.admin-nexio-email{ font-size:.86rem; color:var(--primary); font-weight:500; word-break:break-all }
+.admin-texts-row{ display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; padding:.7rem .9rem }
+.admin-texts-ops{ flex:none; gap:.4rem }
+.admin-texts-edit-grid{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem }
+.admin-btn--sm{ padding:.3rem .7rem; font-size:.8rem }
+.admin-btn--danger{ color:var(--primary); border-color:color-mix(in srgb, var(--primary) 40%, var(--line)) }
+@media (max-width: 640px){ .admin-texts-edit-grid{ grid-template-columns:1fr } }
 .admin-texts-meta{ margin-top:.35rem; font-family:var(--font-mono); font-size:.64rem; line-height:1.5; color:var(--text-3); word-break:break-all }
 .admin-nexio-status{ display: inline-flex; align-items: center; gap: .4rem; flex: none }
 .admin-nexio-badge{
