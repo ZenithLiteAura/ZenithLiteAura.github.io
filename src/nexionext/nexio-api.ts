@@ -795,6 +795,34 @@ async function getPublicUpdate(env: Env): Promise<Response> {
   return json(cfg)
 }
 
+const PUBLIC_UPDATE_HISTORY_CORS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET',
+}
+
+/**
+ * 公开只读的全版本更新日志：仅输出可公开的版本元数据与更新说明，
+ * 不暴露历史条目的内部 id 或 config 里的其他内部字段。
+ */
+async function getPublicUpdateHistory(request: Request, env: Env): Promise<Response> {
+  const entries = await readUpdateHistory(env)
+  const rawLimit = new URL(request.url).searchParams.get('limit')
+  let limit = UPDATE_HISTORY_MAX
+  if (rawLimit !== null && rawLimit.trim() !== '') {
+    const parsed = Number(rawLimit)
+    if (Number.isFinite(parsed)) limit = Math.max(0, Math.min(UPDATE_HISTORY_MAX, Math.trunc(parsed)))
+  }
+  const history = entries.slice(0, limit).map((entry) => ({
+    tag: entry.tag,
+    notes: typeof entry.config?.notes === 'string' ? entry.config.notes : '',
+    size: entry.size ?? 0,
+    sha256: entry.sha256 ?? '',
+    url: entry.url ?? '',
+    created_at: entry.created_at ?? '',
+  }))
+  return json({ history }, 200, PUBLIC_UPDATE_HISTORY_CORS)
+}
+
 async function adminGetUpdate(env: Env): Promise<Response> {
   const cfg = await readStoredUpdate(env)
   return json({ update: cfg })
@@ -1770,6 +1798,12 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   if (route === '/update') {
     if (method === 'GET') return getPublicUpdate(env)
     return errorResponse(405, '方法不允许')
+  }
+  if (route === '/update/history') {
+    if (method !== 'GET') {
+      return json({ error: '方法不允许' }, 405, { ...PUBLIC_UPDATE_HISTORY_CORS, allow: 'GET' })
+    }
+    return getPublicUpdateHistory(request, env)
   }
   if (route === '/receivetext') {
     if (method === 'POST') return receiveText(request, env)

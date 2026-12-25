@@ -288,6 +288,13 @@ async function main() {
   check('过小的伪 APK 上传被拒绝', response.status === 400, response.status)
   response = await call('/admin/api/nexio/update/history')
   check('未登录读取 APK 历史返回 401', response.status === 401, response.status)
+  response = await call('/Nexio-Next/api/update/history', { headers: { Origin: 'https://client.example' } })
+  body = await readJson(response)
+  check('公开全版本更新历史可读且带 CORS',
+    response.status === 200 && Array.isArray(body?.history) && response.headers.get('access-control-allow-origin') === '*',
+    `${response.status} acao=${response.headers.get('access-control-allow-origin')} ${JSON.stringify(body).slice(0, 160)}`)
+  response = await call('/Nexio-Next/api/update/history', { method: 'POST', body: '{}' })
+  check('公开全版本更新历史 POST 405', response.status === 405, response.status)
 
   // 7) receivetext
   body = await readJson(await post('/Nexio-Next/api/receivetext', { username: `selftest-${suffix}`, password: 'p@ss word', packId: 'hue_electricity', source: 'com.haooz.chedule.app', timestamp: Date.now() }))
