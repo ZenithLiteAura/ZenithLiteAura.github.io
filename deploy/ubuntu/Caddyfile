@@ -101,8 +101,17 @@ status.zenithliteaura.site {
 cap.zenithliteaura.site {
 	encode zstd gzip
 
+	# 本机 Node 服务转发的验证码请求（源 IP 为回环或本机公网 IP）已带真实访客 X-Real-IP，保留原值；
+	# 公网浏览器直连管理台时强制用真实连接 IP，防止伪造 X-Real-IP 绕过限流。
+	map {http.request.remote.host} {cap_real_ip} {
+		"127.0.0.1" "{http.request.header.X-Real-IP}"
+		"::1" "{http.request.header.X-Real-IP}"
+		"38.76.201.84" "{http.request.header.X-Real-IP}"
+		default "{http.request.remote.host}"
+	}
+
 	reverse_proxy 127.0.0.1:3101 {
-		header_up X-Real-IP {remote_host}
+		header_up X-Real-IP {cap_real_ip}
 		transport http {
 			read_timeout 120s
 			write_timeout 120s
@@ -118,8 +127,15 @@ cap.zenithliteaura.site {
 38.76.201.84.nip.io {
 	encode zstd gzip
 
+	map {http.request.remote.host} {cap_real_ip} {
+		"127.0.0.1" "{http.request.header.X-Real-IP}"
+		"::1" "{http.request.header.X-Real-IP}"
+		"38.76.201.84" "{http.request.header.X-Real-IP}"
+		default "{http.request.remote.host}"
+	}
+
 	reverse_proxy 127.0.0.1:3101 {
-		header_up X-Real-IP {remote_host}
+		header_up X-Real-IP {cap_real_ip}
 		transport http {
 			read_timeout 120s
 			write_timeout 120s
