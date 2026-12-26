@@ -32,6 +32,33 @@ function forwardClientIp(request: Request): string {
   return request.headers.get('x-real-ip')?.trim() || '127.0.0.1'
 }
 
+/**
+ * 透传给 capd 的请求头：IP、浏览器 User-Agent、客户端提示与语言等。
+ * 实例防护开启「拦截非浏览器 UA / 缺少浏览器请求头」后，capd 会直接检查这些头；
+ * 透传后 capd 看到的就是真实访客浏览器原本带来的头，而不是 Node 的 fetch 头。
+ * 注意：不强行补写浏览器没发的头（不伪造 UA 或 client hints），避免绕过防护初衷。
+ */
+function capdForwardHeaders(request: Request): Record<string, string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  headers['x-real-ip'] = forwardClientIp(request)
+  const passHeaders = [
+    'user-agent',
+    'accept',
+    'accept-encoding',
+    'accept-language',
+    'cache-control',
+    'referer',
+    'sec-ch-ua',
+    'sec-ch-ua-mobile',
+    'sec-ch-ua-platform',
+  ]
+  for (const name of passHeaders) {
+    const value = request.headers.get(name)
+    if (value) headers[name] = value
+  }
+  return headers
+}
+
 async function readJsonObject(response: Response): Promise<Record<string, unknown> | null> {
   try {
     const data = (await response.json()) as unknown
@@ -52,7 +79,7 @@ export async function capdChallenge(env: ServerEnv, request: Request): Promise<C
   try {
     const response = await fetch(`${cfg.endpoint}/challenge`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-real-ip': forwardClientIp(request) },
+      headers: capdForwardHeaders(request),
       body: '{}',
       cache: 'no-store',
     })
@@ -69,7 +96,7 @@ export async function capdRedeem(env: ServerEnv, request: Request, rawBody: stri
   try {
     const response = await fetch(`${cfg.endpoint}/redeem`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-real-ip': forwardClientIp(request) },
+      headers: capdForwardHeaders(request),
       body: rawBody,
       cache: 'no-store',
     })
