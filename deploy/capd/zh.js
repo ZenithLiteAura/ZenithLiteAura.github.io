@@ -1229,6 +1229,10 @@
     if (!node || node.nodeType !== 3 || inOdometer(node)) return;
     if (node.parentElement && (SKIP_TAGS.has(node.parentElement.tagName) || node.parentElement.isContentEditable)) return;
     const value = node.nodeValue;
+    if (value.trim() === ',' && node.parentElement && node.parentElement.tagName === 'P' && writtenText.get(node) !== '，') {
+      const pt = node.parentElement.textContent || '';
+      if (pt.includes('on disk') || pt.includes('磁盘占用')) { setNodeText(node, '，'); return; }
+    }
     if (!value || !/[A-Za-z]/.test(value)) return;
     if (writtenText.get(node) === value) return;
     const lead = /^(\s*)/.exec(value)[1];
@@ -1239,6 +1243,14 @@
     if (!out && node.parentElement && node.parentElement.tagName === 'P') {
       if (core === 'events' || core === 'events counted') out = '个事件' + (core.endsWith('counted') ? '（已计数）' : '');
       else if (core === 'kB on disk' || core === 'MB on disk' || core === 'GB on disk') out = core.replace(' on disk', '') + ' 磁盘占用';
+      else if (core === ',') {
+        // DuckDB 统计行「<odometer/> events, <odometer/> kB on disk」之间的分隔逗号
+        const parent = node.parentElement;
+        if (parent.textContent && (parent.textContent.includes('on disk') || parent.textContent.includes('磁盘占用'))) {
+          setNodeText(node, '，');
+          return;
+        }
+      }
     }
     if (out === null || out === core) return;
     setNodeText(node, lead + out + tail);
