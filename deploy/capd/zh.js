@@ -1517,6 +1517,21 @@ Object.assign(DICT, {
   }
 
   function walk(node) {
+    if (!node) return;
+    if (node.nodeType === 3) { translateText(node); return; }
+    if (node.nodeType !== 1) return;
+    const tag = (node.tagName || '').toUpperCase();
+    if (SKIP_TAGS.has(tag)) return;
+    if (tag === 'TITLE') { if (node.firstChild) translateText(node.firstChild); return; }
+    if (node.isContentEditable || tag === 'HTML' || tag === 'HEAD' || tag === 'BODY') {
+      if (tag === 'HTML' || tag === 'BODY') {
+        for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
+      } else if (tag === 'HEAD') {
+        // 只翻 <title>
+        for (const ch of node.children || []) if (ch.tagName === 'TITLE') walk(ch);
+      }
+      return;
+    }
     translateAttrs(node);
     if (tag === 'P' && Array.from(node.children).some((el) => el.tagName === 'CODE')) {
       translating = true;
