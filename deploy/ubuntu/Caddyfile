@@ -94,3 +94,22 @@ status.zenithliteaura.site {
 		format json
 	}
 }
+
+# Cap capd 完整版管理台（Docker，仅监听 127.0.0.1:3100；nip.io 直接解析到本机 IP，无需改 DNS）
+# 若以后添加 DNS 记录 cap.zenithliteaura.site -> 本机 IP，可把下面的域名替换成 cap.zenithliteaura.site
+38.76.201.84.nip.io {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:3100 {
+		header_up X-Real-IP {remote_host}
+		transport http {
+			read_timeout 120s
+			write_timeout 120s
+		}
+	}
+
+	log {
+		output stderr
+		format json
+	}
+}

@@ -1,0 +1,51 @@
+# Cap capd 完整版（管理台 + 站点密钥 + 统计 + 规则）
+# 部署位置：/opt/capd/（与 .env 同目录）
+# 容器只把 3000 映射到宿主 127.0.0.1:3100，由 Caddy 反代提供 HTTPS。
+# .env 需要至少包含：ADMIN_KEY=<openssl rand -hex 24>、CAP_IMAGE=tiago2/cap:4.1.5、CAP_PORT=127.0.0.1:3100
+services:
+  cap:
+    image: ${CAP_IMAGE:-tiago2/cap:4.1.5}
+    container_name: capd
+    ports:
+      - "${CAP_PORT:-127.0.0.1:3100}:3000"
+    env_file:
+      - .env
+    environment:
+      VALKEY_URL: redis://valkey:6379
+      CAP_UPDATE_CHECK: "0"
+    volumes:
+      - ./data:/usr/src/app/data
+    depends_on:
+      valkey:
+        condition: service_healthy
+    stop_grace_period: 15s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    container_name: cap-valkey
+    command: >
+      valkey-server
+      --appendonly yes
+      --appendfsync everysec
+      --save 60 1
+      --maxmemory-policy noeviction
+      --loglevel warning
+    volumes:
+      - ./valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
