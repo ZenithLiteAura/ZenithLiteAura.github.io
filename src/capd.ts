@@ -41,18 +41,21 @@ function forwardClientIp(request: Request): string {
 function capdForwardHeaders(request: Request): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   headers['x-real-ip'] = forwardClientIp(request)
-  const passHeaders = [
-    'user-agent',
+  // 透传的头：原请求有才写；没有时不写。
+  // 注意 undici（Node fetch）在未指定 accept-language 时会自动补 `*`，导致下游误以为有语言头；
+  // 因此 accept-language / user-agent 缺失时显式传空字符串，让下游 capd 的「缺头拦截」按原请求判定。
+  const optionalPass = [
     'accept',
     'accept-encoding',
-    'accept-language',
     'cache-control',
     'referer',
     'sec-ch-ua',
     'sec-ch-ua-mobile',
     'sec-ch-ua-platform',
   ]
-  for (const name of passHeaders) {
+  headers['user-agent'] = request.headers.get('user-agent') ?? ''
+  headers['accept-language'] = request.headers.get('accept-language') ?? ''
+  for (const name of optionalPass) {
     const value = request.headers.get(name)
     if (value) headers[name] = value
   }
