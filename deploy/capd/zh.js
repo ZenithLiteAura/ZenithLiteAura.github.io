@@ -1081,6 +1081,10 @@ Object.assign(DICT, {
     'No VPN': '未使用 VPN',
     'No proxy': '非代理网络',
     'No datacenter': '非数据中心网络',
+    'No data center': '非数据中心网络',
+    'Clean': '正常 / 低风险',
+    'Risky': '高风险',
+    'Suspicious': '可疑',
     'Tor detected': '检测到 Tor',
     'VPN detected': '检测到 VPN',
     'Proxy detected': '检测到代理',
@@ -1256,6 +1260,16 @@ Object.assign(DICT, {
     [/^Unblock (.+)$/, 'unblockPrefix'],
     [/^AS([\d]+), every IP on it$/, 'AS$1（此网络上的全部 IP）'],
     [/^Only weak signals fired, so the bot score stops at (\d+)\.$/, '只触发了弱信号，因此机器人评分上限为 $1。'],
+    [/^Challenge solved, (.+)$/, '挑战已解出，$1'],
+    [/^Challenge issued, (.+)$/, '已签发挑战，$1'],
+    [/^Token verified, (.+)$/, '令牌已校验，$1'],
+    [/^Challenge expired, (.+)$/, '挑战已过期，$1'],
+    [/^Search, or filter with (.+)$/, '搜索，或筛选 $1'],
+    [/^(\d+) requests?$/, '$1 次请求'],
+    [/^(\d+)% flagged$/, '$1% 被标记'],
+    [/^(\d+)% allowed$/, '$1% 被放行'],
+    [/^(\d+)% blocked$/, '$1% 被拦截'],
+    [/^blocks at (\d+)$/, '阈值 $1 拦截'],
     [/^This IP over (.+)$/, '此 IP 在 $1 内'],
     [/^(.+?) start to finish$/, '全程耗时 $1'],
     [/^(\d+) IPs$/, '$1 个 IP'],
@@ -1474,6 +1488,13 @@ Object.assign(DICT, {
     if (!node || node.nodeType !== 3 || inOdometer(node)) return;
     if (node.parentElement && (SKIP_TAGS.has(node.parentElement.tagName) || node.parentElement.isContentEditable)) return;
     const value = node.nodeValue;
+    if (node.parentElement && node.parentElement.tagName === 'DD') {
+      const t = value.trim();
+      if (/^Clean,/.test(t)) {
+        setNodeText(node, value.replace(/^Clean,\s*blocks at/, '低风险，阈值').replace(/^Clean,\s*/, '低风险，'));
+        return;
+      }
+    }
     if (value.trim() === ',' && node.parentElement && node.parentElement.tagName === 'P' && writtenText.get(node) !== '，') {
       const pt = node.parentElement.textContent || '';
       if (pt.includes('on disk') || pt.includes('磁盘占用')) { setNodeText(node, '，'); return; }
