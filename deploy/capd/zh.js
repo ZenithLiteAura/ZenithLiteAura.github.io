@@ -1037,38 +1037,35 @@
   };
 
   const PATTERNS = [
-    [/^Updated (.+)$/, (m) => `${agoLabel(m[1])}更新`],
-    [/^(?:Cities|Countries|Networks) /, (m) => translateStorageFragment(m[0])],
-    [/^Solved in ([\d.]+)s$/, '耗时 $1 秒'],
+    // 先放具体的长规则，再放通用短规则（避免 /^Updated (.+)$/ 提前吃掉长句）
+    [/^Updated (.+?) ago\. (?:Cities|Countries) ([\d.]+ [KMGT]B)(?:, not loaded)?\.\s*Networks ([\d.]+ [KMGT]B)(?:, not loaded)?\.?$/i, 'agoLabel3'],
+    [/^Updated (.+?) ago\. (Cities|Countries) ([\d.]+ [KMGT]B)(?:, not loaded)?\.?$/i, 'agoLabelCity'],
+    [/^Updated (.+?) ago\. Networks ([\d.]+ [KMGT]B)(?:, not loaded)?\.?$/i, 'agoLabelNet'],
+    [/^Updated (\d+)m ago$/, '$1 分钟前更新'],
+    [/^Updated (\d+)h ago$/, '$1 小时前更新'],
+    [/^Updated (\d+)d ago$/, '$1 天前更新'],
+    [/^Updated (\d+)s ago$/, '$1 秒前更新'],
+    [/^([KMGT]B) on disk$/, '$1 磁盘占用'],
+    [/^Saving deletes events older than$/, '保存后将删除早于'],
     [/^Solved and verified in ([\d.]+)s$/, '已解出并校验，耗时 $1 秒'],
+    [/^Solved in ([\d.]+)s$/, '耗时 $1 秒'],
     [/^in ([\d.]+)s$/, '$1 秒内'],
     [/^in ([\d.]+)ms$/, '$1 毫秒内'],
     [/^from ([\d.]+)ms$/, '此前 $1ms'],
     [/^from (\d+)$/, '此前 $1'],
-    [/^([\d.]+)s$/, '$1 秒'],
-    [/^([\d.]+)ms$/, '$1 毫秒'],
     [/^(\d+) risk signals?$/, '$1 个风险信号'],
-    [/^(\d+) events?$/, '$1 个事件'],
-    [/^(\d+) visitors?$/, '$1 位访客'],
     [/^(\d+) visitors? in the last hour$/, '最近 1 小时 $1 位访客'],
-    [/^(\d+) in the last hour$/, '最近 1 小时 $1'],
     [/^(\d+) in the last (\d+) hours?$/, '最近 $2 小时 $1'],
+    [/^(\d+) in the last hour$/, '最近 1 小时 $1'],
     [/^(\d+) in (\d+)h$/, '$2 小时内 $1'],
     [/^(\d+) in (\d+)d$/, '$2 天内 $1'],
     [/^(\d+) to (\d+) of ([\d,]+)$/, '第 $1–$2 条，共 $3 条'],
     [/^in (\d+)h$/, '$1 小时内'],
     [/^in (\d+)m$/, '$1 分钟内'],
-    [/^(\d+)d$/, '$1 天'],
-    [/^(\d+)h$/, '$1 小时'],
-    [/^(\d+)m$/, '$1 分钟'],
-    [/^(\d+)s$/, '$1 秒'],
     [/^Last solve (\d+)m ago$/, '最近解题 $1 分钟前'],
     [/^Last solve (\d+)h ago$/, '最近解题 $1 小时前'],
     [/^Last solve (\d+)d ago$/, '最近解题 $1 天前'],
     [/^Last check passed (\d+)m ago$/, '最近校验通过 $1 分钟前'],
-    [/^Updated (\d+)m ago$/, '$1 分钟前更新'],
-    [/^Updated (\d+)h ago$/, '$1 小时前更新'],
-    [/^Updated (\d+)d ago$/, '$1 天前更新'],
     [/^(\d+)m ago$/, '$1 分钟前'],
     [/^(\d+)h ago$/, '$1 小时前'],
     [/^(\d+)d ago$/, '$1 天前'],
@@ -1082,9 +1079,7 @@
     [/^Risk (\d+) of 100$/, '风险 $1 / 100'],
     [/^Strength (\d) of 3$/, '强度 $1/3'],
     [/^([\d,]+) entries$/, '$1 条'],
-    [/^(\d+) entries$/, '$1 条'],
     [/^(\d+) threads$/, '$1 线程'],
-    [/^(\d+) kB on disk$/, '磁盘占用 $1 kB'],
     [/^(\d+) events? over time\. Pick a bar.*$/, '事件随时间变化。点击柱子查看对应事件，或拖动选择时间范围。'],
     [/^([A-Za-z]+) on (Windows|macOS|Linux|Android|iOS|ChromeOS)$/, '$1（$2）'],
     [/^Sign out (.+)$/, '退出登录 $1'],
@@ -1094,20 +1089,15 @@
     [/^Show events where language is (.+)$/, '显示语言为「$1」的事件'],
     [/^Show only events from (.+)$/, '仅显示来自 $1 的事件'],
     [/^Time range: (.+)$/, '时间范围：$1'],
-    [/^(\d+) events? for this whole server\. Each project has its own webhooks\.$/, '整个服务器的 $1 个事件。每个项目有自己的 Webhook。'],
-    [/^(\d+) tools for common work\. Agents reach the other (\d+) operations with Search operations and Run operation, and read-only apps can run the (\d+) that only read\.$/, '15 个常用工具。智能体可通过「搜索操作」和「运行操作」访问其余 $2 个操作，只读应用可运行其中 $3 个只读操作。'],
     [/^(\d+) tools for common work\. Agents reach the other (\d+) operations with Search operations and Run operation, and read-only apps can run the (\d+) that only read\.$/, '15 个常用工具。智能体可通过「搜索操作」和「运行操作」访问其余 $2 个操作，只读应用可运行其中 $3 个只读操作。'],
     [/^Built with widget ([\d.]+) and WebAssembly ([\d.]+)\.$/, '基于 widget $1 与 WebAssembly $2 构建。'],
-    [/^(\d+) events? in this solve$/, '本次解题的 $1 个事件'],
     [/^Show the (\d+) events? in this solve$/, '显示本次解题的 $1 个事件'],
-    [/^(\d+) of (\d+)$/, '$1 / $2'],
     [/^Page (\d+) of (\d+)$/, '第 $1 / $2 页'],
     [/^(\d+) selected$/, '已选 $1 项'],
     [/^(\d+) results?$/, '$1 条结果'],
     [/^(\d+) changes?$/, '$1 项变更'],
     [/^(\d+) active$/, '$1 个活跃'],
   ];
-
   function agoLabel(text) {
     const t = String(text || '').trim();
     let m;
@@ -1115,135 +1105,143 @@
     if ((m = /^(\d+)m$/.exec(t))) return `${m[1]} 分钟前`;
     if ((m = /^(\d+)h$/.exec(t))) return `${m[1]} 小时前`;
     if ((m = /^(\d+)d$/.exec(t))) return `${m[1]} 天前`;
-    return lookup(t) || t;
+    return t;
   }
 
-  function translateStorageFragment(text) {
-    const m = /^(Cities|Countries|Networks)\s+(.+)$/.exec(text);
-    if (!m) return text;
-    const kind = m[1] === 'Cities' ? '城市' : m[1] === 'Countries' ? '国家' : '网络';
-    return `${kind} ${m[2]}`;
-  }
-
-  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'PRE', 'TEXTAREA', 'NOSCRIPT', 'SVG']);
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'NOSCRIPT', 'SVG']);
   const ATTRS = ['placeholder', 'title', 'aria-label'];
   const writtenText = new WeakMap();
   const writtenAttr = new WeakMap();
+  const handledParents = new WeakMap();
   let translating = false;
 
   function lookup(raw) {
-    if (Object.prototype.hasOwnProperty.call(DICT, raw)) return DICT[raw];
+    if (Object.prototype.hasOwnProperty.call(DICopy, raw)) return DICopy[raw];
     for (let i = 0; i < PATTERNS.length; i++) {
       const [re, rep] = PATTERNS[i];
       if (re.test(raw)) {
-        const out = typeof rep === 'function'
-          ? rep(...raw.match(re))
-          : raw.replace(re, rep);
+        const m = raw.match(re);
+        if (rep === 'agoLabel3') return `${agoLabel(m[1])}更新 · 城市 ${m[2]} · 网络 ${m[3]}`;
+        if (rep === 'agoLabelCity') return `${agoLabel(m[1])}更新 · ${m[2] === 'Cities' ? '城市' : '国家'} ${m[3]}`;
+        if (rep === 'agoLabelNet') return `${agoLabel(m[1])}更新 · 网络 ${m[2]}`;
+        if (typeof rep === 'function') return rep(...m);
+        const out = raw.replace(re, rep);
         if (out !== raw) return out;
       }
     }
     return null;
   }
+  const DICopy = DICheck_init();
+  function DICheck_init() {
+    // 移除会造成残句的碎片键
+    const c = Object.assign({}, DICT);
+    for (const bad of ['events', 'to share one.', 'to record them.', 'Each container keeps its own history. Set', 'Hourly totals only, so events, locations and insights stay empty. Set', 'or']) delete c[bad];
+    return c;
+  }
+
+  function inOdometer(node) {
+    let p = node.parentElement;
+    while (p) {
+      const cls = typeof p.className === 'string' ? p.className : '';
+      if (cls.split(/\s+/).includes('odometer')) return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  function setNodeText(node, value) {
+    if (node.nodeValue !== value) {
+      writtenText.set(node, value);
+      node.nodeValue = value;
+    }
+  }
+
+  // 只处理直接由「文本节点 + <code>」组成的 <p> 段落：保留 <code> 元素原位，只改前后文本节点
+  function tryCodeParagraph(parent) {
+    if (handledParents.has(parent) || parent.tagName !== 'P') return false;
+    const kids = [];
+    for (let c = parent.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3 && c.nodeValue.trim()) kids.push({ type: 'text', node: c, text: c.nodeValue.trim() });
+      else if (c.nodeType === 1 && c.tagName === 'CODE') kids.push({ type: 'code', node: c, text: (c.textContent || '').trim() });
+    }
+    const sig = kids.map((k) => (k.type === 'code' ? 'C:' + k.text : 'T:' + k.text)).join('|');
+    if (parent.__zhLastSig === sig) return false;
+    const ts = kids.filter((k) => k.type === 'text');
+    if (!ts.length) return false;
+
+    let done = false;
+    // Case A: Set <code>X</code> to share one.
+    if (kids.length === 3 && kids[0].type === 'text' && kids[1].type === 'code' && kids[2].type === 'text' && /^Each container keeps its own history\. Set$/i.test(ts[0].text) && /^to share one\.$/i.test(ts[1] === undefined ? '' : kids[2].text)) {
+      // no-op (kept unreachable guard out)
+    }
+    if (kids.length === 3 && kids[0].type === 'text' && kids[1].type === 'code' && kids[2].type === 'text') {
+      const l = kids[0].text, r = kids[2].text;
+      if (/^Each container keeps its own history\. Set$/i.test(l) && /^to share one\.$/i.test(r)) {
+        setNodeText(kids[0].node, '每个容器保留各自的历史；如需共用，请设置 ');
+        setNodeText(kids[2].node, '。');
+        done = true;
+      } else if (/^Each container keeps its own history\. Set$/i.test(l) === false && /^is set\./i.test(r) === false) {
+        // fallthrough
+      }
+
+    }
+    if (!done && kids.length === 2 && kids[0].type === 'code' && kids[1].type === 'text') {
+      if (/^is set\. Verification, rules and webhooks still work\.$/i.test(kids[1].text)) {
+        setNodeText(kids[1].node, ' 已设置。验证、规则与 Webhook 仍正常工作。');
+        done = true;
+      }
+    }
+    if (!done && kids.length === 5 && kids[0].type === 'text' && kids[1].type === 'code' && kids[2].type === 'text' && kids[3].type === 'code' && kids[4].type === 'text') {
+      if (/Hourly totals only/i.test(kids[0].text) && /^\s*or\s*$/i.test(kids[2].text) && /^to record them\.$/i.test(kids[4].text)) {
+        setNodeText(kids[0].node, '当前仅按小时汇总，事件、位置和洞察将为空。请设置 ');
+        setNodeText(kids[2].node, ' 或 ');
+        setNodeText(kids[4].node, ' 以记录事件。');
+        done = true;
+      }
+    }
+    if (!done) {
+      // 接入代码说明：Send the <code>cap-token</code> field to <code>/siteverify</code> with your secret and only accept the form when <code>success</code> is true.
+      const flat = kids.map((k) => (k.type === 'code' ? '{' + k.text + '}' : k.text)).join(' ').replace(/\s+/g, ' ').trim();
+      const map = new Map([
+        ['Send the {cap-token} field to {/siteverify} with your secret and only accept the form when {success} is true.', '把 {cap-token} 字段连同你的 Secret 一起发送到 {/siteverify}，只有当 {success} 为 true 时才接受表单提交。'],
+      ]);
+      const tpl = map.get(flat);
+      if (tpl && ts.length) {
+        // 把含 code 的译文逐段写回对应的文本节点
+        const parts = tpl.split(/\{[^{}]+\}/);
+        let pi = 0;
+        for (const k of kids) {
+          if (k.type === 'text') {
+            const piece = (parts[pi] || '').trim();
+            setNodeText(k.node, piece ? ' ' + piece + ' ' : ' ');
+            pi++;
+          }
+        }
+        done = true;
+      }
+    }
+    if (done) parent.__zhLastSig = sig;
+    handledParents.set(parent, true);
+    return done;
+  }
 
   function translateText(node) {
-    if (!node || node.nodeType !== 3) return;
+    if (!node || node.nodeType !== 3 || inOdometer(node)) return;
+    if (node.parentElement && (SKIP_TAGS.has(node.parentElement.tagName) || node.parentElement.isContentEditable)) return;
     const value = node.nodeValue;
     if (!value || !/[A-Za-z]/.test(value)) return;
     if (writtenText.get(node) === value) return;
-    if (node.parentElement && node.parentElement.tagName === 'CODE') return;
-
-    // 1) 当前节点自身是整句（简单节点可直接匹配）
-    let out = lookup(value.trim());
-
-    // 2) 若当前片段不是整句，检查父级段落里的纯文本拼接是否是完整句子
-    //    （例如「Each container keeps its own history. Set <code>X</code> to share one.」
-    //      或「69 events, 73 kB on disk」这类被 span/Odometer 拆开的句子）
-    const parent = node.parentElement;
-    if (out === null && parent && !SKIP_TAGS.has(parent.tagName)) {
-      const tag = parent.tagName;
-      if (tag === 'P' || tag === 'DIV' || tag === 'LI' || tag === 'SPAN' || tag === 'TD') {
-        const nodes = [];
-        for (let c = parent.firstChild; c; c = c.nextSibling) {
-          if (c.nodeType === 3) {
-            nodes.push(c);
-          } else if (c.nodeType === 1 && c.tagName === 'SPAN' && c.children.length === 0 && !c.querySelector('span')) {
-            // 无子元素的纯文本 span（普通文本或 Odometer 内数字片段）
-            for (let g = c.firstChild; g; g = g.nextSibling) {
-              if (g.nodeType === 3) nodes.push(g);
-            }
-          }
-        }
-        const joined = nodes.map((n) => n.nodeValue).join(' ').replace(/\s+/g, ' ').trim();
-        if (joined && joined !== value.trim()) {
-          const joinedOut = lookup(joined);
-          if (joinedOut) {
-            // 若段落里还有 CODE 标签，把 CODE 原文嵌入合适位置
-            const directCodes = Array.from(parent.children).filter((el) => el.tagName === 'CODE');
-            let finalText = joinedOut;
-            const codeTexts = directCodes.map((el) => (el.textContent || '').trim()).filter(Boolean);
-            if (codeTexts.length === 1) {
-              const c = codeTexts[0];
-              if (/Each container keeps its own history/i.test(joined)) finalText = `每个容器保留各自的历史；如需共用，请设置 ${c}。`;
-              else if (/ANALYTICS=off/.test(c) || /is set\./.test(joined)) finalText = `已设置 ${c}。验证、规则与 Webhook 仍正常工作。`;
-            } else if (codeTexts.length === 2) {
-              const [c1, c2] = codeTexts;
-              if (/Hourly totals only/i.test(joined)) finalText = `当前仅保留按小时汇总，事件、位置和洞察将为空。请设置 ${c1} 或 ${c2} 以记录事件。`;
-            }
-            for (const n of nodes) {
-              const val = n === node ? finalText : '';
-              writtenText.set(n, val);
-              n.nodeValue = val;
-            }
-            for (const el of directCodes) el.textContent = '';
-            return;
-          }
-          // 拼接句含数字与「events / on disk」的局部模板
-          const statMatch = /^([\d,]+)\s+events?(?:\s+counted)?(?:,\s+([\d.]+)\s+(kB|MB|GB)\s+on disk)?/.exec(joined);
-          if (statMatch) {
-            const countPart = `${statMatch[1]} 个事件`;
-            const sizePart = statMatch[2] ? `，磁盘占用 ${statMatch[2]} ${statMatch[3]}` : '';
-            let tailPart = '';
-            if (/waiting to be written/.test(joined)) tailPart += '，有待写入';
-            if (/dropped/.test(joined)) tailPart += '，有丢弃';
-            for (let idx = 0; idx < nodes.length; idx++) {
-              const n = nodes[idx];
-              const orig = n.nodeValue.trim();
-              let val = '';
-              if (idx === 0) val = countPart + sizePart + tailPart;
-              else if (/^(events?|counted|,|\d|kB|MB|GB|on disk|waiting to be written|dropped)/i.test(orig)) val = '';
-              else val = lookup(orig) || orig;
-              writtenText.set(n, val);
-              n.nodeValue = val;
-            }
-            return;
-          }
-          // DB-IP 状态：「Updated 51s ago. Cities 125.3 MB. Networks 9.7 MB.」三段拼接
-          const updMatch = /^Updated\s+(.+?)\s+ago\.\s+(?:Cities|Countries)\s+([\d.]+ [KM]B)\.\s+Networks\s+([\d.]+ [KM]B)\.?$/i.exec(joined);
-          if (updMatch) {
-            for (let idx = 0; idx < nodes.length; idx++) {
-              const n = nodes[idx];
-              const orig = n.nodeValue.trim();
-              let val = '';
-              if (idx === 0) val = `${agoLabel(updMatch[1])}更新 · 城市 ${updMatch[2]} · 网络 ${updMatch[3]}`;
-              else if (/^(Updated|ago|Cities|Countries|Networks|[\d.]+|[KM]B|\.)/i.test(orig)) val = '';
-              else val = lookup(orig) || orig;
-              writtenText.set(n, val);
-              n.nodeValue = val;
-            }
-            return;
-          }
-        }
-      }
-    }
-
-    if (out === null) return;
     const lead = /^(\s*)/.exec(value)[1];
     const tail = /(\s*)$/.exec(value)[1];
-    const next = lead + out + tail;
-    if (next !== value) {
-      writtenText.set(node, next);
-      node.nodeValue = next;
+    const core = value.trim();
+    if (!core) return;
+    let out = lookup(core);
+    if (!out && node.parentElement && node.parentElement.tagName === 'P') {
+      if (core === 'events' || core === 'events counted') out = '个事件' + (core.endsWith('counted') ? '（已计数）' : '');
+      else if (core === 'kB on disk' || core === 'MB on disk' || core === 'GB on disk') out = core.replace(' on disk', '') + ' 磁盘占用';
     }
+    if (out === null || out === core) return;
+    setNodeText(node, lead + out + tail);
   }
   function translateAttrs(el) {
     if (!el || el.nodeType !== 1) return;
@@ -1270,6 +1268,10 @@
     if (tag === 'TITLE') { if (node.firstChild) translateText(node.firstChild); return; }
     if (node.isContentEditable) return;
     translateAttrs(node);
+    if (tag === 'P' && Array.from(node.children).some((el) => el.tagName === 'CODE')) {
+      translating = true;
+      try { tryCodeParagraph(node); } finally { translating = false; }
+    }
     for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
   }
 
