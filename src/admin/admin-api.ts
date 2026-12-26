@@ -30,6 +30,7 @@ import {
   type AdminIdentity,
   type AdminRole,
 } from './admin-accounts.ts'
+import { capdChallenge, capdConfig, capdRedeem, capdSiteverify } from '../capd.ts'
 
 /**
  * 管理后台 API。运行时无关：本地由 Vite dev 中间件挂载，线上由 Cloudflare Worker 挂载。
@@ -298,7 +299,11 @@ export function missingConfig(env: ServerEnv): string[] {
 
 /* ------------------------------- 各路由 ------------------------------- */
 
-async function capChallenge(env: ServerEnv): Promise<Response> {
+async function capChallenge(request: Request, env: ServerEnv): Promise<Response> {
+  if (capdConfig(env)) {
+    const result = await capdChallenge(env, request)
+    return jsonResponse(result.data, result.status)
+  }
   const options = env.CAP_E2E_TEST === '1'
     // 仅离线 selftest 实例：小参数 SHA-256 挑战，免去浏览器仪表化步骤
     ? { scope: ADMIN_CAP_SCOPE, challengeCount: 5, challengeSize: 16, challengeDifficulty: 2 }
@@ -310,6 +315,18 @@ async function capChallenge(env: ServerEnv): Promise<Response> {
 
 async function capRedeem(request: Request, env: ServerEnv): Promise<Response> {
   const kv = env.ADMIN_KV as KvStore
+  if (capdConfig(env)) {
+    const rawBody = await request.text().catch(() => '')
+    const result = await capdRedeem(env, request, rawBody)
+    if (result.status >= 200 && result.status < 300 && result.data.success === true && typeof result.data.token === 'string') {
+      const expires = typeof result.data.expires === 'number' ? result.data.expires : Date.now() + CAP_TOKEN_TTL_MS
+      // 与内置模式一致：整串 token 的 sha256 作为一次性键，登录时消耗
+      await kv.put(`captoken:${await sha256Hex(result.data.token)}`, String(expires), {
+        expirationTtl: Math.ceil(CAP_TOKEN_TTL_MS / 1000),
+      })
+    }
+    return jsonResponse(result.data, result.status)
+  }
   const body = (await request.json()) as ValidateChallengeBody
   const result = await validateChallenge(env.CAP_SECRET as string, body, {
     scope: ADMIN_CAP_SCOPE,
@@ -351,9 +368,18 @@ async function login(request: Request, env: ServerEnv): Promise<Response> {
   if (!body?.capToken) return fail()
 
   // 先消耗验证码凭证：同一个凭证不能反复用来试密码
-  const tokenKey = `captoken:${await sha256Hex(body.capToken)}`
-  if (!(await kv.get(tokenKey))) return fail()
-  await kv.delete(tokenKey)
+  if (capdConfig(env)) {
+    // capd 模式下 KV 里只记录“已通过 redeem 的凭证哈希”；真正的一次性校验交给 capd /siteverify
+    const tokenKey = `captoken:${await sha256Hex(body.capToken)}`
+    if (!(await kv.get(tokenKey))) return fail()
+    const verified = await capdSiteverify(env, body.capToken)
+    await kv.delete(tokenKey)
+    if (!verified) return fail()
+  } else {
+    const tokenKey = `captoken:${await sha256Hex(body.capToken)}`
+    if (!(await kv.get(tokenKey))) return fail()
+    await kv.delete(tokenKey)
+  }
 
   // 用户名与密码都去掉首尾空白：复制粘贴时很容易带上尾随空格，
   // 而那看起来和没带一模一样（输入框里只显示一个圆点），排查起来很费劲。
@@ -520,7 +546,7 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
   try {
     switch (route) {
       case 'cap/challenge':
-        return await capChallenge(env)
+        return await capChallenge(request, env)
       case 'cap/redeem':
         return await capRedeem(request, env)
       case 'login':

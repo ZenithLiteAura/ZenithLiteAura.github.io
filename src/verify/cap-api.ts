@@ -3,6 +3,7 @@ import type { ValidateChallengeBody } from 'capjs-core'
 import { CAP_API_BASE } from './cap-shared.ts'
 import { kvNonceConsumer } from '../server-shared.ts'
 import type { ServerEnv } from '../server-shared.ts'
+import { capdChallenge, capdConfig, capdRedeem } from '../capd.ts'
 
 /**
  * 公开页面（/verify/）的 Cap 后端。**只在服务端使用**（Vite dev 中间件 / Cloudflare Worker）：
@@ -49,6 +50,17 @@ export async function handleCapApi(request: Request, env: ServerEnv): Promise<Re
   }
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405)
+  }
+
+  // 配置了 capd 完整版时，把 challenge / redeem 透传给 capd 的站点密钥端点（CORS 由 capd 按 corsOrigins 处理）
+  if (capdConfig(env)) {
+    if (action === 'challenge') {
+      const result = await capdChallenge(env, request)
+      return jsonResponse(result.data, result.status)
+    }
+    const rawBody = await request.text().catch(() => '')
+    const result = await capdRedeem(env, request, rawBody)
+    return jsonResponse(result.data, result.status)
   }
 
   const problem = secretProblem(env)

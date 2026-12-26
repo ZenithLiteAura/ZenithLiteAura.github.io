@@ -30,6 +30,10 @@ export interface ServerEnv {
    * 生产实例与普通本地开发不设置这个变量。
    */
   CAP_E2E_TEST?: string
+  /** Cap capd 完整版站点密钥的 widget 端点，形如 https://cap.zenithliteaura.site/<siteKey>（不含末尾斜杠）。 */
+  CAPD_ENDPOINT?: string
+  /** Cap capd 该站点密钥的 secret（仅服务端用于 /siteverify，绝不下发到浏览器）。 */
+  CAPD_SECRET?: string
 }
 
 /**

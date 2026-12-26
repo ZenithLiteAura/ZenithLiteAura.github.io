@@ -96,6 +96,8 @@ const env = {
   ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
   GITHUB_TOKEN: process.env.GITHUB_TOKEN,
   CAP_E2E_TEST: process.env.CAP_E2E_TEST,
+  CAPD_ENDPOINT: process.env.CAPD_ENDPOINT,
+  CAPD_SECRET: process.env.CAPD_SECRET,
 }
 
 /* ------------------------------ 静态资源 ------------------------------ */
