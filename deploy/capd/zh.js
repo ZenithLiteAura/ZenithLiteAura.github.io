@@ -609,6 +609,31 @@
     'Data and storage': '数据与存储',
     'DuckDB on this server': '本服务器上的 DuckDB',
     'kB on disk': 'kB 磁盘占用',
+    'events': '个事件',
+    'counted': '已计数',
+    'waiting to be written': '待写入',
+    'dropped': '已丢弃',
+    'Each container keeps its own history. Set': '每个容器保留各自的历史。设置',
+    'to share one.': '可共用一份历史。',
+    'Hourly totals only, so events, locations and insights stay empty. Set': '仅保留按小时汇总，事件、位置与洞察将为空。设置',
+    'or': '或',
+    'to record them.': '以记录这些数据。',
+    "is set. Verification, rules and webhooks still work.": '已设置。验证、规则与 Webhook 仍正常工作。',
+    "Cap doesn't store any events.": 'Cap 当前不保存任何事件。',
+    "Couldn't reach ClickHouse, so Cap is storing events in DuckDB for now.": '无法连接 ClickHouse，Cap 暂时把事件存到 DuckDB。',
+    'Saving deletes events older than': '保存后将删除早于',
+    'Send the': '把',
+    'field to': '字段发送到',
+    'with your secret and only accept the form when': '，附上你的 Secret；只有返回',
+    'is true.': '为 true 时才接受表单提交。',
+    "Replace": '把',
+    "with a key's site key. Each key's setup section shows this snippet filled in.": '替换为某个站点密钥的 site key，各密钥的设置页里也会给出填好的示例。',
+    'Country from': '国家来自请求头',
+    'network from': '，网络来自',
+    'Days to keep events': '事件保留天数',
+    'Header and secret': '请求头与密钥',
+    'Delete everything Cap holds about one account, by its 16-character hash, events included.': '删除 Cap 关于某个账户的全部数据（含事件），按 16 位账户哈希定位。',
+    'Delete key': '删除密钥',
     'Keep events for': '事件保留时长',
     '1 day': '1 天',
     '7 days': '7 天',
@@ -1012,6 +1037,8 @@
   };
 
   const PATTERNS = [
+    [/^Updated (.+)$/, (m) => `${agoLabel(m[1])}更新`],
+    [/^(?:Cities|Countries|Networks) /, (m) => translateStorageFragment(m[0])],
     [/^Solved in ([\d.]+)s$/, '耗时 $1 秒'],
     [/^Solved and verified in ([\d.]+)s$/, '已解出并校验，耗时 $1 秒'],
     [/^in ([\d.]+)s$/, '$1 秒内'],
@@ -1081,7 +1108,24 @@
     [/^(\d+) active$/, '$1 个活跃'],
   ];
 
-  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'NOSCRIPT', 'SVG']);
+  function agoLabel(text) {
+    const t = String(text || '').trim();
+    let m;
+    if ((m = /^(\d+)s$/.exec(t))) return `${m[1]} 秒前`;
+    if ((m = /^(\d+)m$/.exec(t))) return `${m[1]} 分钟前`;
+    if ((m = /^(\d+)h$/.exec(t))) return `${m[1]} 小时前`;
+    if ((m = /^(\d+)d$/.exec(t))) return `${m[1]} 天前`;
+    return lookup(t) || t;
+  }
+
+  function translateStorageFragment(text) {
+    const m = /^(Cities|Countries|Networks)\s+(.+)$/.exec(text);
+    if (!m) return text;
+    const kind = m[1] === 'Cities' ? '城市' : m[1] === 'Countries' ? '国家' : '网络';
+    return `${kind} ${m[2]}`;
+  }
+
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'PRE', 'TEXTAREA', 'NOSCRIPT', 'SVG']);
   const ATTRS = ['placeholder', 'title', 'aria-label'];
   const writtenText = new WeakMap();
   const writtenAttr = new WeakMap();
@@ -1092,7 +1136,9 @@
     for (let i = 0; i < PATTERNS.length; i++) {
       const [re, rep] = PATTERNS[i];
       if (re.test(raw)) {
-        const out = raw.replace(re, rep);
+        const out = typeof rep === 'function'
+          ? rep(...raw.match(re))
+          : raw.replace(re, rep);
         if (out !== raw) return out;
       }
     }
@@ -1104,19 +1150,101 @@
     const value = node.nodeValue;
     if (!value || !/[A-Za-z]/.test(value)) return;
     if (writtenText.get(node) === value) return;
-    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(value);
-    if (!m) return;
-    const core = m[2];
-    if (!core) return;
-    const out = lookup(core);
-    if (out === null || out === core) return;
-    const next = m[1] + out + m[3];
+    if (node.parentElement && node.parentElement.tagName === 'CODE') return;
+
+    // 1) 当前节点自身是整句（简单节点可直接匹配）
+    let out = lookup(value.trim());
+
+    // 2) 若当前片段不是整句，检查父级段落里的纯文本拼接是否是完整句子
+    //    （例如「Each container keeps its own history. Set <code>X</code> to share one.」
+    //      或「69 events, 73 kB on disk」这类被 span/Odometer 拆开的句子）
+    const parent = node.parentElement;
+    if (out === null && parent && !SKIP_TAGS.has(parent.tagName)) {
+      const tag = parent.tagName;
+      if (tag === 'P' || tag === 'DIV' || tag === 'LI' || tag === 'SPAN' || tag === 'TD') {
+        const nodes = [];
+        for (let c = parent.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 3) {
+            nodes.push(c);
+          } else if (c.nodeType === 1 && c.tagName === 'SPAN' && c.children.length === 0 && !c.querySelector('span')) {
+            // 无子元素的纯文本 span（普通文本或 Odometer 内数字片段）
+            for (let g = c.firstChild; g; g = g.nextSibling) {
+              if (g.nodeType === 3) nodes.push(g);
+            }
+          }
+        }
+        const joined = nodes.map((n) => n.nodeValue).join(' ').replace(/\s+/g, ' ').trim();
+        if (joined && joined !== value.trim()) {
+          const joinedOut = lookup(joined);
+          if (joinedOut) {
+            // 若段落里还有 CODE 标签，把 CODE 原文嵌入合适位置
+            const directCodes = Array.from(parent.children).filter((el) => el.tagName === 'CODE');
+            let finalText = joinedOut;
+            const codeTexts = directCodes.map((el) => (el.textContent || '').trim()).filter(Boolean);
+            if (codeTexts.length === 1) {
+              const c = codeTexts[0];
+              if (/Each container keeps its own history/i.test(joined)) finalText = `每个容器保留各自的历史；如需共用，请设置 ${c}。`;
+              else if (/ANALYTICS=off/.test(c) || /is set\./.test(joined)) finalText = `已设置 ${c}。验证、规则与 Webhook 仍正常工作。`;
+            } else if (codeTexts.length === 2) {
+              const [c1, c2] = codeTexts;
+              if (/Hourly totals only/i.test(joined)) finalText = `当前仅保留按小时汇总，事件、位置和洞察将为空。请设置 ${c1} 或 ${c2} 以记录事件。`;
+            }
+            for (const n of nodes) {
+              const val = n === node ? finalText : '';
+              writtenText.set(n, val);
+              n.nodeValue = val;
+            }
+            for (const el of directCodes) el.textContent = '';
+            return;
+          }
+          // 拼接句含数字与「events / on disk」的局部模板
+          const statMatch = /^([\d,]+)\s+events?(?:\s+counted)?(?:,\s+([\d.]+)\s+(kB|MB|GB)\s+on disk)?/.exec(joined);
+          if (statMatch) {
+            const countPart = `${statMatch[1]} 个事件`;
+            const sizePart = statMatch[2] ? `，磁盘占用 ${statMatch[2]} ${statMatch[3]}` : '';
+            let tailPart = '';
+            if (/waiting to be written/.test(joined)) tailPart += '，有待写入';
+            if (/dropped/.test(joined)) tailPart += '，有丢弃';
+            for (let idx = 0; idx < nodes.length; idx++) {
+              const n = nodes[idx];
+              const orig = n.nodeValue.trim();
+              let val = '';
+              if (idx === 0) val = countPart + sizePart + tailPart;
+              else if (/^(events?|counted|,|\d|kB|MB|GB|on disk|waiting to be written|dropped)/i.test(orig)) val = '';
+              else val = lookup(orig) || orig;
+              writtenText.set(n, val);
+              n.nodeValue = val;
+            }
+            return;
+          }
+          // DB-IP 状态：「Updated 51s ago. Cities 125.3 MB. Networks 9.7 MB.」三段拼接
+          const updMatch = /^Updated\s+(.+?)\s+ago\.\s+(?:Cities|Countries)\s+([\d.]+ [KM]B)\.\s+Networks\s+([\d.]+ [KM]B)\.?$/i.exec(joined);
+          if (updMatch) {
+            for (let idx = 0; idx < nodes.length; idx++) {
+              const n = nodes[idx];
+              const orig = n.nodeValue.trim();
+              let val = '';
+              if (idx === 0) val = `${agoLabel(updMatch[1])}更新 · 城市 ${updMatch[2]} · 网络 ${updMatch[3]}`;
+              else if (/^(Updated|ago|Cities|Countries|Networks|[\d.]+|[KM]B|\.)/i.test(orig)) val = '';
+              else val = lookup(orig) || orig;
+              writtenText.set(n, val);
+              n.nodeValue = val;
+            }
+            return;
+          }
+        }
+      }
+    }
+
+    if (out === null) return;
+    const lead = /^(\s*)/.exec(value)[1];
+    const tail = /(\s*)$/.exec(value)[1];
+    const next = lead + out + tail;
     if (next !== value) {
       writtenText.set(node, next);
       node.nodeValue = next;
     }
   }
-
   function translateAttrs(el) {
     if (!el || el.nodeType !== 1) return;
     let map = writtenAttr.get(el);
