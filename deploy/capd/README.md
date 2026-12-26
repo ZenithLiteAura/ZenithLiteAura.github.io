@@ -12,10 +12,9 @@ VPS 上以 Docker 运行官方 `capd`（`tiago2/cap:4.1.5`）+ `valkey/valkey:9-
 Caddy 反代 `38.76.201.84.nip.io` → `127.0.0.1:3100`，自动签发 Let's Encrypt 证书。
 该域名由 nip.io 直接解析到本机公网 IP，因此无需修改 DNS。
 
-管理台：<https://38.76.201.84.nip.io/>（用 `ADMIN_KEY` 登录）。
+管理台：<https://cap.zenithliteaura.site/>（用 `ADMIN_KEY` 登录）；备用入口 `https://38.76.201.84.nip.io/`。
 
-如果之后在 Cloudflare 添加了 `cap.zenithliteaura.site` 的 A 记录（指向 `38.76.201.84`，仅 DNS 不代理），
-把 `deploy/ubuntu/Caddyfile` 中 `38.76.201.84.nip.io` 站点块换成该域名并重载 Caddy 即可。
+`cap.zenithliteaura.site` 的 A 记录指向 `38.76.201.84`（仅 DNS 不代理），Caddy 同时保留两个入口。
 
 ## 当前站点密钥
 
@@ -47,6 +46,11 @@ curl -s http://127.0.0.1:3100/health
 
 ## 与主站的关系
 
-`zenithliteaura.site` 后台登录与公开验证页目前仍用站点内置的 `capjs-core` + `cap-widget`（核心库模式，无控制台）。
-本 capd 管理台是独立实例；若要改用 capd 托管站点密钥，需要把前端 `data-cap-api-endpoint` 指向
-`https://38.76.201.84.nip.io/38c926a54b/`，并把服务端 `validateChallenge` 改为调用该 key 的 `/siteverify`。
+`zenithliteaura.site` 的后台登录（`/admin/api/cap/*`）与公开验证页（`/verify/cap/*`）已切换为 capd 托管：
+
+- 站点 Node 服务读取环境变量 `CAPD_ENDPOINT=https://cap.zenithliteaura.site/38c926a54b` 与 `CAPD_SECRET=<站点密钥 secret>`
+  （写在 `/etc/zenithliteaura/env`，不入库）。
+- 浏览器仍请求站点同源的 `/admin/api/cap/challenge|redeem` 与 `/verify/cap/challenge|redeem`，由站点服务透传到 capd 的
+  `/<siteKey>/challenge|redeem`；后台登录时再用 `CAPD_SECRET` 调 capd 的 `/<siteKey>/siteverify` 消耗一次性 token。
+- 因此主站真实验证码流量（challenge / redeem / siteverify）都会出现在 capd 管理台的 Events / Overview 中。
+- `CAPD_ENDPOINT` / `CAPD_SECRET` 未配置（或 `CAP_E2E_TEST=1` 的离线自检实例）时，站点自动回退到内置 `capjs-core` 核心库。
