@@ -299,11 +299,12 @@ export function missingConfig(env: ServerEnv): string[] {
 /* ------------------------------- 各路由 ------------------------------- */
 
 async function capChallenge(env: ServerEnv): Promise<Response> {
+  const options = env.CAP_E2E_TEST === '1'
+    // 仅离线 selftest 实例：小参数 SHA-256 挑战，免去浏览器仪表化步骤
+    ? { scope: ADMIN_CAP_SCOPE, challengeCount: 5, challengeSize: 16, challengeDifficulty: 2 }
+    : { scope: ADMIN_CAP_SCOPE, instrumentation: true }
   return jsonResponse(
-    await generateChallenge(env.CAP_SECRET as string, {
-      scope: ADMIN_CAP_SCOPE,
-      instrumentation: true,
-    }),
+    await generateChallenge(env.CAP_SECRET as string, options),
   )
 }
 

@@ -95,6 +95,7 @@ const env = {
   ADMIN_USERNAME: process.env.ADMIN_USERNAME,
   ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
   GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+  CAP_E2E_TEST: process.env.CAP_E2E_TEST,
 }
 
 /* ------------------------------ 静态资源 ------------------------------ */

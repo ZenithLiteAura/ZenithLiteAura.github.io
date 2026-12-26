@@ -59,8 +59,12 @@ export async function handleCapApi(request: Request, env: ServerEnv): Promise<Re
 
   try {
     if (action === 'challenge') {
-      // instrumentation 用默认等级（3）——4~7 级才会用到 esbuild。
-      return jsonResponse(await generateChallenge(secret, { instrumentation: true }))
+      // 生产模式使用新版默认 instrumentation（默认混淆等级 5，会调用 esbuild 压缩脚本）。
+      const options = env.CAP_E2E_TEST === '1'
+        // 仅离线 selftest 实例：小参数 SHA-256 挑战，免去浏览器仪表化步骤
+        ? { challengeCount: 5, challengeSize: 16, challengeDifficulty: 2 }
+        : { instrumentation: true }
+      return jsonResponse(await generateChallenge(secret, options))
     }
 
     const body = (await request.json()) as ValidateChallengeBody

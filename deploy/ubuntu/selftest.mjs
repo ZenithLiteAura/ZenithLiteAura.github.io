@@ -137,16 +137,21 @@ async function solveCap(scope = 'admin') {
   const { c, s, d } = challenge.challenge
   const solutions = solve(challenge.token, c, s, d)
   const payload = decodeJwtPayload(challenge.token)
-  const meta = decryptInstruction(payload.ei, SECRET)
-  const state = {}
-  meta.vars.forEach((name, index) => {
-    state[name] = meta.expectedVals[index]
-  })
+  // 旧格式挑战可能带 ei（加密仪表化元数据）；CAP_E2E_TEST=1 的离线自检挑战不带仪表化。
+  let instr
+  if (payload.ei) {
+    const meta = decryptInstruction(payload.ei, SECRET)
+    const state = {}
+    meta.vars.forEach((name, index) => {
+      state[name] = meta.expectedVals[index]
+    })
+    instr = { i: meta.id, state }
+  }
   const redeemed = await readJson(
     await post('/admin/api/cap/redeem', {
       token: challenge.token,
       solutions,
-      instr: { i: meta.id, state },
+      ...(instr ? { instr } : {}),
     }),
   )
   return { challenge, redeemed, scope }

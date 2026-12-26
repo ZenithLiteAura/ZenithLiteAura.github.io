@@ -21,8 +21,8 @@
     "wrangler": "^4.149.0"
   },
   "dependencies": {
-    "cap-widget": "^0.1.58",
-    "capjs-core": "^0.1.3",
+    "cap-widget": "0.1.69",
+    "capjs-core": "0.1.26",
     "driftcha": "https://codeload.github.com/kaihong66/driftcha/tar.gz/9c8dd5f0a3ca02e47b97be82ca73535bcc76eae9"
   }
 }

@@ -24,6 +24,12 @@ export interface ServerEnv {
   ADMIN_SESSION_SECRET?: string
   /** 拉取 GitHub 公开仓库快照用（后台的「刷新快照」按钮）。 */
   GITHUB_TOKEN?: string
+  /**
+   * 仅部署自检实例使用：设为 '1' 时 Cap 返回轻量的旧版 SHA-256 挑战，
+   * 让离线 selftest 能在没有浏览器仪表化环境的情况下完成登录流程。
+   * 生产实例与普通本地开发不设置这个变量。
+   */
+  CAP_E2E_TEST?: string
 }
 
 /**
