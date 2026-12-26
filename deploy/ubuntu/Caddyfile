@@ -97,10 +97,11 @@ status.zenithliteaura.site {
 
 # Cap capd 完整版管理台（Docker，仅监听 127.0.0.1:3100）
 # 主入口 cap.zenithliteaura.site（DNS A 记录指向本机公网 IP，仅 DNS 不代理）；nip.io 作为备用入口
+# 请求先经本机 capd-zh-proxy（127.0.0.1:3101）中文化层，再转发到 capd；回退英文版时把 3101 改回 3100 即可
 cap.zenithliteaura.site {
 	encode zstd gzip
 
-	reverse_proxy 127.0.0.1:3100 {
+	reverse_proxy 127.0.0.1:3101 {
 		header_up X-Real-IP {remote_host}
 		transport http {
 			read_timeout 120s
@@ -117,7 +118,7 @@ cap.zenithliteaura.site {
 38.76.201.84.nip.io {
 	encode zstd gzip
 
-	reverse_proxy 127.0.0.1:3100 {
+	reverse_proxy 127.0.0.1:3101 {
 		header_up X-Real-IP {remote_host}
 		transport http {
 			read_timeout 120s

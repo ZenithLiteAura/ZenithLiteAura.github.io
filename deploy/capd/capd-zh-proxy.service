@@ -1,0 +1,27 @@
+# /etc/systemd/system/capd-zh-proxy.service
+# Cap 管理台中文化反代：127.0.0.1:3101 -> capd 127.0.0.1:3100，仅注入同源 /__zh/zh.js 翻译脚本
+[Unit]
+Description=Cap capd dashboard Chinese UI proxy (DOM translation layer)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zenithliteaura
+Group=zenithliteaura
+WorkingDirectory=/opt/capd/zh
+ExecStart=/usr/bin/node /opt/capd/zh/zh-proxy.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
