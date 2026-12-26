@@ -1,4 +1,4 @@
-# Cap capd 完整版管理台
+﻿# Cap capd 完整版管理台
 
 VPS 上以 Docker 运行官方 `capd`（`tiago2/cap:4.1.5`）+ `valkey/valkey:9-alpine`，部署目录 `/opt/capd/`：
 
@@ -54,3 +54,16 @@ curl -s http://127.0.0.1:3100/health
   `/<siteKey>/challenge|redeem`；后台登录时再用 `CAPD_SECRET` 调 capd 的 `/<siteKey>/siteverify` 消耗一次性 token。
 - 因此主站真实验证码流量（challenge / redeem / siteverify）都会出现在 capd 管理台的 Events / Overview 中。
 - `CAPD_ENDPOINT` / `CAPD_SECRET` 未配置（或 `CAP_E2E_TEST=1` 的离线自检实例）时，站点自动回退到内置 `capjs-core` 核心库。
+
+## 管理台中文化层
+
+官方 capd 4.1.5 管理台只有英文。线上在 Caddy 与 capd 之间加了一层本机 Node 反代 `capd-zh-proxy`（仅监听 127.0.0.1:3101）：
+
+- `zh-proxy.mjs`：把请求转发给 `127.0.0.1:3100` 的 capd；只对 `text/html` 响应在 `</body>` 前注入同源脚本 `<script src="/__zh/zh.js" defer></script>`（capd 的 CSP 允许 `'self'` 脚本），并自行提供 `/__zh/zh.js`。WebSocket 原样透传。
+- `zh.js`：运行时 DOM 翻译层（约 900 条词条 + 正则规则），把导航、概览、事件、防护、密钥设置、实例设置、API/MCP 等界面文本替换为中文；用 MutationObserver 跟随 SPA 渲染，跳过 `script/style/code/pre/textarea`，不改输入值与后端数据。
+- `capd-zh-proxy.service`：systemd 单元（`/etc/systemd/system/capd-zh-proxy.service`），以 `zenithliteaura` 用户运行 `/opt/capd/zh/zh-proxy.mjs`。
+- Caddy 的 `cap.zenithliteaura.site` 与 `38.76.201.84.nip.io` 两个站点块都反代到 `127.0.0.1:3101`。
+
+**切回原版英文**：浏览器控制台执行 `localStorage.setItem('capd_lang','en')` 后刷新即可（仅对当前浏览器生效）；恢复中文执行 `localStorage.removeItem('capd_lang')`。全局回退则把 Caddy 两处 `3101` 改回 `3100` 并 reload。
+
+**升级 capd 后**：若官方新增或改写了界面文案，未命中的英文词条会按原文显示；把新词条补进 `zh.js` 的 `DICT` 并 `install -m 0644` 到 `/opt/capd/zh/zh.js` 即可（无需重启代理，浏览器刷新生效）。
