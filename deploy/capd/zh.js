@@ -243,6 +243,8 @@
     'Block': '拦截',
     'Block device': '拦截设备',
     'Block this IP': '拦截此 IP',
+    'this network': '此网络',
+    'this': '此',
     'Block a network': '拦截网络',
     'Block entities': '拦截实体',
     'Unblock': '解除拦截',
@@ -1036,7 +1038,231 @@
     'Instance': '实例',
   };
 
+Object.assign(DICT, {
+    // ---------- 事件详情抽屉 / 弹窗菜单 ----------
+    'Similar events': '相似事件',
+    'Interaction': '交互行为',
+    'Click source': '点击来源',
+    'Pointer path': '指针轨迹',
+    'Click placement': '点击位置',
+    'Reaction time': '反应时间',
+    'Press length': '按压时长',
+    'Typing rhythm': '打字节奏',
+    'Visibility': '可见性',
+    'Touch': '触控',
+    'Trace': '轨迹数据',
+    'Scrolling': '滚动',
+    'Not flagged': '未标记异常',
+    'On screen': '在屏幕上可见',
+    'Fresh': '全新未重放',
+    'Trusted': '可信',
+    'Script': '脚本触发',
+    'Straight line': '直线轨迹',
+    'Sampled curve': '插值曲线',
+    'Jumped': '瞬移跳变',
+    'Exact center': '精确居中',
+    'Under 120 ms': '快于 120 毫秒',
+    'Idle, then a jump': '静止后突跳',
+    'Under 8 ms': '小于 8 毫秒',
+    'Machine-regular': '机器般规律',
+    'Superhuman': '超人类速度',
+    'Tab hidden': '标签页不可见',
+    'Never on screen': '从未出现在屏幕',
+    'No input behind it': '无对应输入来源',
+    'Synthetic': '模拟生成',
+    'Replayed': '重放数据',
+    'Malformed': '格式异常',
+    'Missing': '缺失',
+    'Automation path': '自动化轨迹',
+    'Address': '地址',
+    'Location': '位置',
+    'Copy IP': '复制 IP',
+    'No Tor': '非 Tor 节点',
+    'No VPN': '未使用 VPN',
+    'No proxy': '非代理网络',
+    'No datacenter': '非数据中心网络',
+    'Tor detected': '检测到 Tor',
+    'VPN detected': '检测到 VPN',
+    'Proxy detected': '检测到代理',
+    'Data center detected': '检测到数据中心网络',
+    'Clock is off': '系统时间偏差',
+    'Clock matches': '时钟正常',
+    'Open in OpenStreetMap': '在 OpenStreetMap 中打开',
+    'This solve': '本次解题',
+    'This attempt': '本次尝试',
+    'This challenge': '本次挑战',
+    'Same token': '同一令牌',
+    'Type': '类型',
+    'Verdict': '判定',
+    'Protocol': '协议',
+    'Metric': '指标',
+    'Timezone': '时区',
+    'Raw event': '原始事件',
+    'Open account': '打开账户',
+    'Copy token ID': '复制令牌 ID',
+    'Copy event ID': '复制事件 ID',
+    'Copy pawprint': '复制设备指纹',
+    'Filter': '筛选',
+    'Filter by this': '按此项筛选',
+    'More ways to block': '更多拦截方式',
+    'Block this IP for an hour': '拦截此 IP 一小时',
+    'Block this IP for a day': '拦截此 IP 一天',
+    'Unblock this IP': '解除拦截此 IP',
+    'From this IP': '来自此 IP',
+    'From this visitor': '来自此访客',
+    'With this reason': '具有相同原因',
+    'From this network': '来自此网络',
+    'This IP': '此 IP',
+    'This IP and visitor': '此 IP 与该访客',
+    'This visitor': '该访客',
+    'This visitor, within a day': '该访客（24 小时内）',
+    'Matches': '匹配规则',
+    'This event': '当前事件',
+    'Other events from this IP': '此 IP 的其它事件',
+    'Previous event': '上一个事件',
+    'Next event': '下一个事件',
+    'Token checked by your server': '令牌已由你的服务器校验',
+    'Solved the challenge': '已解出挑战',
+    'Sent too many requests': '发送了过多请求',
+    'Solved': '已解出',
+    'Solve attempt': '尝试解题',
+    'Solved, verify failed': '已解出，服务器校验失败',
+    'Passed': '通过',
+    'Step-up': '二次验证',
+    'Block this IP': '拦截此 IP',
+    'this network': '此网络',
+    'this': '此',
+    'Add to list': '添加到列表',
+    'Add to a list': '添加到列表',
+    'Give the new list a name.': '给新列表起个名字。',
+    'Pick at least one thing to add.': '请至少选择一项要添加的内容。',
+    'Known scrapers': '已知爬虫',
+    'Add entries to a list.': '向列表添加条目。',
+    'Add entries': '添加条目',
+    'A risk signal id': '风险信号 ID',
+    'A rule id': '规则 ID',
+    'An AI agent id': 'AI 智能体 ID',
+    'City name, like Lisbon': '城市名，例如北京',
+    'Clear search and filters': '清除搜索和筛选',
+    'Hashed IP, browser and language': '哈希后的 IP、浏览器和语言',
+    'Hide these instead': '改为隐藏这些',
+    'Language, like en-US': '语言代码，如 zh-CN',
+    'Network name, like Hetzner': '网络名称，例如联通',
+    'Network number, like 24940': 'ASN 号码，如 4837',
+    'Show only these instead': '改为仅显示这些',
+    'Token id': '令牌 ID',
+    'Two-letter code, like US': '两位国家代码，如 CN',
+    'Website the widget ran on': '控件所在网站',
+    'Why a solve failed': '解题失败原因',
+    'Windows, macOS, Android': 'Windows、macOS、Android',
+    'Desktop, Phone or Tablet': '桌面、手机或平板',
+    'Desktop': '桌面端',
+    'Phone': '手机',
+    'Tablet': '平板',
+    'Add a filter': '添加筛选',
+    'Request': '请求',
+    'Challenge request': '挑战请求',
+    'Challenged': '已要求验证',
+    'Challenge issued': '已签发挑战',
+    'Token verified': '令牌已校验',
+    'Account check': '账户检查',
+    'Page request': '页面请求',
+    'Matched a rule': '命中规则',
+    'Follow live events': '跟随实时事件',
+    'Pause live updates': '暂停实时更新',
+    'Export these events as CSV': '将这些事件导出为 CSV',
+    'Events per second over the last 15 seconds': '最近 15 秒每秒事件数',
+    'Loading map': '正在加载地图',
+    'Loading top values': '正在加载排行',
+    'Map': '地图',
+    'No IP': '无 IP',
+    'No locations': '无位置信息',
+    'No events match': '没有匹配的事件',
+    'Nothing in this slice': '此区间内没有事件',
+    'Nothing to rank': '暂无排行数据',
+    'Not issued': '未签发',
+    'From your server': '来自你的服务器',
+    'View by': '视图',
+    'Risk score from 0 to 100': '风险评分（0–100）',
+    'Show this key\'s stats to someone without an account.': '让没有账户的人查看此密钥的统计。',
+    // 失败原因（capd reasons.js 全集）
+    'Wrong proof-of-work answer': '工作量证明答案错误',
+    'Malformed solutions': '解答格式错误',
+    'Invalid challenge token': '挑战令牌无效',
+    'Challenge reused': '挑战被重复使用',
+    'Token from another key': '令牌来自其他密钥',
+    'Non-browser user agent': '非浏览器 User-Agent',
+    'Missing required header': '缺少必需的请求头',
+    'Interaction looked automated': '交互行为疑似自动化',
+    'AI agent blocked': 'AI 智能体被拦截',
+    'No interaction trace': '没有交互轨迹',
+    'Solved without interacting': '未交互即解出',
+    'Automated browser': '自动化浏览器',
+    'Script-dispatched clicks or keys': '脚本派发的点击或按键',
+    'Browser check failed': '浏览器环境检查失败',
+    'Browser check missing': '缺少浏览器环境检查',
+    'Browser check timed out': '浏览器环境检查超时',
+    'Browser check tampered with': '浏览器检查数据被篡改',
+    'Widget too old for this key': '控件版本过旧，不适用于此密钥',
+    'Isolated page can\'t meet this key': '隔离页面无法满足此密钥要求',
+    'Page CSP blocked the browser check': '页面 CSP 阻止了浏览器检查',
+    'Browser functions patched before the check': '浏览器原生函数在检查前被修改',
+    'Browser environment check failed': '浏览器环境检测未通过',
+    'Browser check script crashed': '浏览器检查脚本崩溃',
+    'Browser check couldn\'t read the page': '浏览器检查无法读取页面',
+    'Browser probe missing': '缺少浏览器探针数据',
+    'Browser check expired': '浏览器检查结果已过期',
+    'Browser check result too old': '浏览器检查结果过旧',
+    'Browser check result too large': '浏览器检查结果过大',
+    'Asked for SHA-256 with WebAssembly available': '支持 WebAssembly 却请求了 SHA-256',
+    'Wrong browser check answer': '浏览器检查答案错误',
+    'Unknown or used token': '未知或已使用的令牌',
+    'Token expired': '令牌已过期',
+    'Second factor failed': '第二因素验证失败',
+    'Other reason': '其他原因',
+    'Code passed': '验证码通过',
+    'Wrong code': '验证码错误',
+    'Too many wrong codes': '验证码错误次数过多',
+    'Many failed logins': '登录失败次数过多',
+    'Tried from many networks': '尝试来源网络过多',
+    'New network after failures': '失败后从新网络登录',
+    'High takeover score': '账户接管评分过高',
+    'High abuse score': '滥用评分过高',
+    'Temporary email': '一次性临时邮箱',
+    'Leaked credentials': '凭据已泄露',
+    'Replayed': '重放',
+    'New device': '新设备',
+    'New country': '新国家',
+    'New ISP': '新运营商',
+    'New operating system': '新操作系统',
+    'New language': '新语言',
+    'New device type': '新设备类型',
+    'Impossible travel': '不可能的地理位置跳跃',
+    'Network trying many accounts': '同一网络尝试大量账户',
+    'Many attempts from one IP': '同一 IP 尝试次数过多',
+    'Many attempts from one device': '同一设备尝试次数过多',
+  });
+
   const PATTERNS = [
+    [/^Solved the challenge with (\d+) risk (?:signal|signals)$/, '已解出挑战，带有 $1 个风险信号'],
+    [/^Solved and verified with (\d+) risk (?:signal|signals)$/, '已解出并校验，带有 $1 个风险信号'],
+    [/^in ([\d.]+)s on (.+)$/, '耗时 $1 秒 · $2'],
+    [/^from (\d+) to (\d+) of (.+)$/, '第 $1–$2 条，共 $3 条'],
+    [/^(\d+) to (\d+) of (.+)$/, '第 $1–$2 条，共 $3 条'],
+    [/^(\d+) events? over time\..*$/, '事件随时间变化。点击柱子查看对应事件，或拖动选择时间范围。'],
+    [/^([A-Za-z]+) on ([A-Za-z]+)$/, '$1（$2）'],
+    [/^(\d+)h ago$/, '$1 小时前'],
+    [/^Block (.+)$/, 'blockPrefix'],
+    [/^Unblock (.+)$/, 'unblockPrefix'],
+    [/^AS([\d]+), every IP on it$/, 'AS$1（此网络上的全部 IP）'],
+    [/^Only weak signals fired, so the bot score stops at (\d+)\.$/, '只触发了弱信号，因此机器人评分上限为 $1。'],
+    [/^This IP over (.+)$/, '此 IP 在 $1 内'],
+    [/^(.+?) start to finish$/, '全程耗时 $1'],
+    [/^(\d+) IPs$/, '$1 个 IP'],
+    [/^Weight ([\d.]+)$/, '权重 $1'],
+    [/^Show only events with this (.+)$/, '仅显示此$1的事件'],
+    [/^Filter by this (.+)$/, '按此$1筛选'],
+    [/^,\s*/, 'raw'],
     // 先放具体的长规则，再放通用短规则（避免 /^Updated (.+)$/ 提前吃掉长句）
     [/^Updated (.+?) ago\. (?:Cities|Countries) ([\d.]+ [KMGT]B)(?:, not loaded)?\.\s*Networks ([\d.]+ [KMGT]B)(?:, not loaded)?\.?$/i, 'agoLabel3'],
     [/^Updated (.+?) ago\. (Cities|Countries) ([\d.]+ [KMGT]B)(?:, not loaded)?\.?$/i, 'agoLabelCity'],
@@ -1097,6 +1323,7 @@
     [/^(\d+) results?$/, '$1 条结果'],
     [/^(\d+) changes?$/, '$1 项变更'],
     [/^(\d+) active$/, '$1 个活跃'],
+    [/^(?:Updated\s+)?(.+?) ago$/, 'agoLabelOrSkip'],
   ];
   function agoLabel(text) {
     const t = String(text || '').trim();
@@ -1105,7 +1332,7 @@
     if ((m = /^(\d+)m$/.exec(t))) return `${m[1]} 分钟前`;
     if ((m = /^(\d+)h$/.exec(t))) return `${m[1]} 小时前`;
     if ((m = /^(\d+)d$/.exec(t))) return `${m[1]} 天前`;
-    return t;
+    return null;
   }
 
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'NOSCRIPT', 'SVG']);
@@ -1121,9 +1348,27 @@
       const [re, rep] = PATTERNS[i];
       if (re.test(raw)) {
         const m = raw.match(re);
-        if (rep === 'agoLabel3') return `${agoLabel(m[1])}更新 · 城市 ${m[2]} · 网络 ${m[3]}`;
-        if (rep === 'agoLabelCity') return `${agoLabel(m[1])}更新 · ${m[2] === 'Cities' ? '城市' : '国家'} ${m[3]}`;
-        if (rep === 'agoLabelNet') return `${agoLabel(m[1])}更新 · 网络 ${m[2]}`;
+        if (rep === 'agoLabel') return agoLabel(m[1]);
+        if (rep === 'agoLabelOrSkip') {
+          const l = agoLabel(m[1]);
+          if (!l) continue;
+          return l;
+        }
+        if (rep === 'blockPrefix') {
+          const val = m[1];
+          // 已在 DICT 整句命中的直接返回，不拆「Block curl, scripts...」等固定短语
+          if (Object.prototype.hasOwnProperty.call(DICopy, raw)) return DICopy[raw];
+          if (val === 'this network') return '拦截此网络';
+          return '拦截 ' + (lookup(val) || val);
+        }
+        if (rep === 'unblockPrefix') {
+          if (Object.prototype.hasOwnProperty.call(DICopy, raw)) return DICopy[raw];
+          const val = m[1];
+          return val === 'this network' ? '解除拦截此网络' : ('解除拦截 ' + (lookup(val) || val));
+        }
+        if (rep === 'agoLabel3') return `${agoLabel(m[1]) || m[1]}更新 · 城市 ${m[2]} · 网络 ${m[3]}`;
+        if (rep === 'agoLabelCity') return `${agoLabel(m[1]) || m[1]}更新 · ${m[2] === 'Cities' ? '城市' : '国家'} ${m[3]}`;
+        if (rep === 'agoLabelNet') return `${agoLabel(m[1]) || m[1]}更新 · 网络 ${m[2]}`;
         if (typeof rep === 'function') return rep(...m);
         const out = raw.replace(re, rep);
         if (out !== raw) return out;
@@ -1135,7 +1380,7 @@
   function DICheck_init() {
     // 移除会造成残句的碎片键
     const c = Object.assign({}, DICT);
-    for (const bad of ['events', 'to share one.', 'to record them.', 'Each container keeps its own history. Set', 'Hourly totals only, so events, locations and insights stay empty. Set', 'or']) delete c[bad];
+    for (const bad of ['to share one.', 'to record them.']) delete c[bad];
     return c;
   }
 
@@ -1272,13 +1517,6 @@
   }
 
   function walk(node) {
-    if (!node) return;
-    if (node.nodeType === 3) { translateText(node); return; }
-    if (node.nodeType !== 1) return;
-    const tag = (node.tagName || '').toUpperCase();
-    if (SKIP_TAGS.has(tag)) return;
-    if (tag === 'TITLE') { if (node.firstChild) translateText(node.firstChild); return; }
-    if (node.isContentEditable) return;
     translateAttrs(node);
     if (tag === 'P' && Array.from(node.children).some((el) => el.tagName === 'CODE')) {
       translating = true;
