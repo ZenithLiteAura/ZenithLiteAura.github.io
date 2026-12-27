@@ -229,6 +229,9 @@ export const en: Dict = {
   'admin.nexioStatsBrands': 'Brand',
   'admin.nexioStatsManufacturers': 'Manufacturer',
   'admin.nexioStatsSdk': 'SDK level',
+  'admin.nexioStatsSortLabel': 'App version sorting',
+  'admin.nexioStatsSortActive': 'By active users',
+  'admin.nexioStatsSortVersion': 'By version number',
 
   'admin.nexioNoticeLevelLabel': 'Notice level',
   'admin.nexioNoticeLevelInfo': 'info — Dismissible by outside tap/back',

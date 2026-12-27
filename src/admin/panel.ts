@@ -3,7 +3,6 @@ import { builtinLinks, isLayout, LAYOUTS } from '../data/links'
 import { h } from '../dom'
 import { dict } from '../i18n'
 import { loadContentOverrides } from '../content/overrides'
-import { state } from '../store'
 import type { ContentSection, StoredSection } from '../content/content-shared'
 
 /**
@@ -254,7 +253,7 @@ export function setPanelRerender(fn: () => void): void {
 }
 
 export function renderPanel(): HTMLElement {
-  const d = dict(state.lang)
+  const d = dict('zh')
   const container = h('div', { class: 'admin-panel' })
 
   const flash = h('p', { class: 'admin-status admin-flash', role: 'status', text: flashState.text })

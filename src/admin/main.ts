@@ -10,15 +10,13 @@ import 'cap-widget'
 import { ADMIN_API_BASE } from './admin-shared'
 import { h } from '../dom'
 import { dict } from '../i18n'
-import { segmented } from '../sections/shared'
-import { setLang, applyTheme, state, subscribe } from '../store'
-import type { Lang } from '../types'
+import { applyTheme, subscribe } from '../store'
 import { renderLogin } from './login'
 import { renderPanel, resetPanelCache, setPanelRerender } from './panel'
 import { renderFeedbackPanel, renderNoticePanel, renderStatsPanel, renderTextsPanel, renderUpdatePanel } from './nexio-panel'
 
-const LANGS: Lang[] = ['zh', 'en']
-const LANG_LABELS: Record<Lang, string> = { zh: '中', en: 'EN' }
+/** 管理后台只提供中文界面（前台站点仍保留中英文切换），不跟随站点语言偏好。 */
+const ADMIN_LANG = 'zh' as const
 type AdminView = 'home' | 'links' | 'nexio-feedback' | 'nexio-texts' | 'nexio-stats' | 'nexio-notice' | 'nexio-update'
 let view: AdminView = 'home'
 let panelRenderVersion = 0
@@ -47,34 +45,14 @@ const root = document.getElementById('app') ?? document.body.appendChild(documen
 root.id = 'app'
 
 function formatExpiry(ms: number): string {
-  return new Intl.DateTimeFormat(state.lang === 'zh' ? 'zh-CN' : 'en-US', {
+  return new Intl.DateTimeFormat('zh-CN', {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(ms))
 }
 
-function langSwitch(): HTMLElement {
-  const d = dict(state.lang)
-  const control = segmented({
-    ariaLabel: d['a11y.lang'],
-    options: LANGS.map((lang) => ({
-      key: lang,
-      label: LANG_LABELS[lang],
-      title: lang === 'zh' ? '中文' : 'English',
-    })),
-    activeIndex: LANGS.indexOf(state.lang),
-    onSelect: (index) => {
-      const lang = LANGS[index]
-      if (lang) setLang(lang)
-    },
-  })
-  control.classList.add('admin-lang')
-  return control
-}
-
 function shell(title: string, content: HTMLElement): HTMLElement {
   return h('main', { class: 'admin-shell' }, [
-    langSwitch(),
     h('div', { class: 'card card--pad admin-card' }, [
       h('h1', { class: 'admin-title', text: title }),
       content,
@@ -124,7 +102,6 @@ function adminTopbar(d: ReturnType<typeof dict>, title: string, showBack: boolea
   ]))
   return h('div', { class: 'admin-head admin-head--nav' }, [
     h('div', { class: 'admin-head__title' }, children),
-    h('div', { class: 'admin-head__actions' }, [langSwitch()]),
   ])
 }
 
@@ -145,7 +122,7 @@ function viewSiteButton(_d: ReturnType<typeof dict>, href: string, text: string)
 }
 
 function panelShell(): HTMLElement {
-  const d = dict(state.lang)
+  const d = dict(ADMIN_LANG)
   const expires = session.expiresAt ? formatExpiry(session.expiresAt) : '—'
 
   const cards: HTMLElement[] = []
@@ -233,7 +210,7 @@ function notice(text: string, isError = false): HTMLElement {
 }
 
 function render(): void {
-  const d = dict(state.lang)
+  const d = dict(ADMIN_LANG)
   document.title = d['admin.metaTitle']
   document.querySelector('meta[name="description"]')?.setAttribute('content', d['admin.metaDescription'])
 
@@ -311,7 +288,7 @@ window.addEventListener('popstate', () => {
 
 document.documentElement.classList.add('admin-page')
 applyTheme()
-document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en'
+document.documentElement.lang = 'zh-CN'
 subscribe(render)
 setPanelRerender(render)
 void (async () => {

@@ -225,6 +225,9 @@ export const zh = {
   'admin.nexioStatsBrands': '品牌',
   'admin.nexioStatsManufacturers': '厂商',
   'admin.nexioStatsSdk': 'SDK 级别',
+  'admin.nexioStatsSortLabel': '应用版本排序方式',
+  'admin.nexioStatsSortActive': '按活跃用户',
+  'admin.nexioStatsSortVersion': '按版本号',
 
   'admin.nexioNoticeLevelLabel': '公告级别',
   'admin.nexioNoticeLevelInfo': 'info —— 普通提示（点外部/返回可关闭）',

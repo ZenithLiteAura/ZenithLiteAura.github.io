@@ -201,6 +201,33 @@ function noticeCard(d: ReturnType<typeof dict>): HTMLElement {
   ])
 }
 
+type VersionSort = 'active' | 'version'
+
+/** 取版本号开头的数字段（忽略 v 前缀与 -stable / -test 等后缀）；解析不出数字的返回 null。 */
+function versionParts(version: string): number[] | null {
+  const match = /^v?(\d+(?:\.\d+)*)/i.exec(version.trim())
+  if (!match) return null
+  return match[1].split('.').map((n) => Number(n))
+}
+
+/** 版本号从高到低：先逐段比数字（2.0.12 > 2.0.5，不会按字符串把 9 排到 10 前面），同号时正式版排在预发布版前面。 */
+function compareVersionsDesc(a: string, b: string): number {
+  const pa = versionParts(a)
+  const pb = versionParts(b)
+  if (!pa || !pb) return pa ? -1 : pb ? 1 : b.localeCompare(a)
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  const rank = (v: string): number => {
+    const suffix = v.trim().replace(/^v?\d+(?:\.\d+)*/i, '').replace(/^[-_.]/, '').toLowerCase()
+    return suffix === '' || suffix === 'stable' ? 1 : 0
+  }
+  const byRank = rank(b) - rank(a)
+  return byRank !== 0 ? byRank : b.localeCompare(a)
+}
+
 function statsCard(d: ReturnType<typeof dict>): HTMLElement {
   const body = h('div', { class: 'admin-stats-body' }, [
     h('p', { class: 'admin-hint', text: d['admin.nexioStatsLoading'] }),
@@ -210,6 +237,9 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
     type: 'button',
     text: d['admin.nexioRefresh'],
   })
+  // 应用版本的排序方式：默认按活跃设备数降序，可切到按版本号从高到低；刷新数据后保持当前选择
+  let appVersionSort: VersionSort = 'active'
+  let lastData: StatsSummary | null = null
 
   const tile = (label: string, value: number | undefined): HTMLElement =>
     h('div', { class: 'admin-stat' }, [
@@ -218,6 +248,7 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
     ])
 
   const renderStats = (data: StatsSummary): void => {
+    lastData = data
     const android = data.android ?? {}
     const rows = (items: Array<[string, { installs: number; active: number }]>): HTMLElement[] =>
       items.map(([name, counts]) =>
@@ -232,14 +263,54 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
     const detailCard = (
       title: string,
       items: Array<[string, { installs: number; active: number }]>,
+      control?: HTMLElement,
     ): HTMLElement =>
       h('div', { class: 'admin-stats-col' }, [
-        h('h3', { class: 'admin-stats-sub', text: title }),
+        h('div', { class: 'admin-stats-col__head' }, [
+          h('h3', { class: 'admin-stats-sub', text: title }),
+          ...(control ? [control] : []),
+        ]),
         ...(items.length
           ? rows(items)
           : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]),
       ])
-    const appVersions = Object.entries(android.app_versions ?? data.versions ?? {})
+
+    // 应用版本：两种排序 —— 活跃设备数降序 / 版本号从高到低
+    const sortOptions: Array<{ key: VersionSort; label: string }> = [
+      { key: 'active', label: d['admin.nexioStatsSortActive'] },
+      { key: 'version', label: d['admin.nexioStatsSortVersion'] },
+    ]
+    const sortButtons = sortOptions.map((option) =>
+      h('button', {
+        class: 'admin-sort-btn' + (appVersionSort === option.key ? ' is-active' : ''),
+        type: 'button',
+        'aria-pressed': appVersionSort === option.key ? 'true' : 'false',
+        'data-sort': option.key,
+        text: option.label,
+      }),
+    )
+    sortButtons.forEach((button, index) => {
+      button.addEventListener('click', () => {
+        const next = sortOptions[index].key
+        if (next === appVersionSort) return
+        appVersionSort = next
+        sortButtons.forEach((btn, i) => {
+          const on = sortOptions[i].key === appVersionSort
+          btn.classList.toggle('is-active', on)
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false')
+        })
+        if (lastData) renderStats(lastData)
+      })
+    })
+    const sortControl = h('div', { class: 'admin-sort', role: 'group', 'aria-label': d['admin.nexioStatsSortLabel'] }, sortButtons)
+
+    const appVersions = Object.entries(android.app_versions ?? data.versions ?? {}).sort((a, b) => {
+      if (appVersionSort === 'version') return compareVersionsDesc(a[0], b[0])
+      const byActive = b[1].active - a[1].active
+      if (byActive !== 0) return byActive
+      const byInstalls = b[1].installs - a[1].installs
+      return byInstalls !== 0 ? byInstalls : compareVersionsDesc(a[0], b[0])
+    })
 
     body.replaceChildren(
       h('div', { class: 'admin-stats-grid' }, [
@@ -250,7 +321,7 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
       h('p', { class: 'admin-hint admin-stats-note', text: d['admin.nexioStatsAndroidOnly'] }),
       h('div', { class: 'admin-stats-breakdown admin-stats-breakdown--android' }, [
         detailCard(d['admin.nexioStatsAndroidVersions'], Object.entries(android.android_versions ?? {})),
-        detailCard(d['admin.nexioStatsAppVersions'], appVersions),
+        detailCard(d['admin.nexioStatsAppVersions'], appVersions, sortControl),
         detailCard(d['admin.nexioStatsModels'], Object.entries(android.device_models ?? {})),
         detailCard(d['admin.nexioStatsBrands'], Object.entries(android.brands ?? {})),
         detailCard(d['admin.nexioStatsManufacturers'], Object.entries(android.manufacturers ?? {})),

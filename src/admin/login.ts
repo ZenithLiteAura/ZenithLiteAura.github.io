@@ -2,7 +2,6 @@ import type { CapWidget } from 'cap-widget'
 import { ADMIN_API_BASE } from './admin-shared'
 import { h } from '../dom'
 import { dict } from '../i18n'
-import { state } from '../store'
 
 /**
  * 登录表单：用户名 + 密码 + **内联** Cap 验证码。
@@ -28,12 +27,12 @@ function createWidget(): CapWidget {
   widget.id = 'admin-cap'
   widget.setAttribute('data-cap-api-endpoint', `${ADMIN_API_BASE}cap/`)
   // widget 内置 zh-cn / zh-tw 翻译
-  widget.setAttribute('data-cap-lang', state.lang === 'zh' ? 'zh-cn' : 'en')
+  widget.setAttribute('data-cap-lang', 'zh-cn')
   return widget
 }
 
 export function renderLogin(onSuccess: (info: AdminLoginSuccess) => void): HTMLElement {
-  const d = dict(state.lang)
+  const d = dict('zh')
   const widget = createWidget()
 
   const status = h('p', { class: 'admin-status', role: 'status' })
