@@ -229,7 +229,7 @@ export const zh = {
   'admin.nexioStatsSortActive': '按活跃用户',
   'admin.nexioStatsSortVersion': '按版本号',
   'admin.nexioStatsRecentTitle': '最近活跃',
-  'admin.nexioStatsRecentHint': '按北京时间，显示最近 20 条「设备 + 日期」活跃记录（设备为匿名哈希）',
+  'admin.nexioStatsRecentHint': '按北京时间，显示最近 20 次活跃上报（设备为匿名哈希）',
   'admin.nexioStatsRecentTime': '活跃时间',
   'admin.nexioStatsRecentDevice': '设备标识',
   'admin.nexioStatsRecentVersion': '应用版本',

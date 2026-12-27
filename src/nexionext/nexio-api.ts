@@ -1336,7 +1336,9 @@ async function reportStats(request: Request, env: Env): Promise<Response> {
 
   // 日期以服务端当前时间的 Asia/Shanghai 自然日为准；timestamp 仅做有效性校验。
   const date = shanghaiDate(now)
-  const activeKey = `${STATS_ACTIVE_PREFIX}${date}:${deviceHash}`
+  // 每次 active 上报单独存一条（追加，不覆盖）；汇总时再按「设备 + 日期」去重算 DAU。
+  const eventId = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const activeKey = `${STATS_ACTIVE_PREFIX}${date}:${deviceHash}:${eventId}`
   const record: StatsActiveRecord = {
     date,
     app_version: appVersion,
@@ -1348,7 +1350,14 @@ async function reportStats(request: Request, env: Env): Promise<Response> {
     platform,
     recorded_at: new Date(now).toISOString(),
   }
-  await kv.put(activeKey, JSON.stringify(record))
+  try {
+    await kv.put(activeKey, JSON.stringify(record))
+  } catch (error) {
+    if (error instanceof Error && error.message === 'KV_STORAGE_LIMIT_1GB') {
+      return errorResponse(507, '统计存储空间已满')
+    }
+    throw error
+  }
   return json({ ok: true })
 }
 
@@ -1469,6 +1478,7 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
   const dailySets = new Map<string, Set<string>>()
   type ActiveDeviceInfo = {
     date: string
+    recordedAt: string
     platform: StatsPlatform
     version: string
     deviceModel: string
@@ -1492,7 +1502,10 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     const sep = rest.indexOf(':')
     if (sep <= 0) continue
     const date = rest.slice(0, sep)
-    const hash = rest.slice(sep + 1)
+    const hashAndEvent = rest.slice(sep + 1)
+    const hashSep = hashAndEvent.indexOf(':')
+    // 兼容旧格式 `date:hash` 与新格式 `date:hash:eventId`
+    const hash = hashSep > 0 ? hashAndEvent.slice(0, hashSep) : hashAndEvent
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !hash) continue
     activeDevices.add(hash)
     let daySet = dailySets.get(date)
@@ -1530,9 +1543,40 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
       }
     }
     const prev = latestByDevice.get(hash)
-    if (!prev || date > prev.date) {
-      latestByDevice.set(hash, { date, platform, version, deviceModel, brand, manufacturer, androidVersion, sdkLevel })
+    const prevTime = prev ? (prev.recordedAt || `${prev.date}T00:00:00.000Z`) : ''
+    if (!prev || recordedAt > prevTime || (recordedAt === prevTime && date > prev.date)) {
+      latestByDevice.set(hash, { date, recordedAt, platform, version, deviceModel, brand, manufacturer, androidVersion, sdkLevel })
     }
+  }
+
+  for (const key of activeKeys) {
+    const rest = key.slice(STATS_ACTIVE_PREFIX.length)
+    const sep = rest.indexOf(':')
+    if (sep <= 0) continue
+    const date = rest.slice(0, sep)
+    const hashAndEvent = rest.slice(sep + 1)
+    const hashSep = hashAndEvent.indexOf(':')
+    const hash = hashSep > 0 ? hashAndEvent.slice(0, hashSep) : hashAndEvent
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !hash) continue
+    const raw = await kv.get(key)
+    if (!raw) continue
+    let record: Partial<StatsActiveRecord>
+    try {
+      record = JSON.parse(raw) as Partial<StatsActiveRecord>
+    } catch {
+      continue
+    }
+    const recordedAt = typeof record.recorded_at === 'string' ? record.recorded_at : ''
+    const install = installMeta.get(hash)
+    const platform = typeof record.platform === 'string' && STATS_PLATFORM_SET.has(record.platform)
+      ? record.platform as StatsPlatform
+      : install?.platform ?? 'desktop'
+    const version = typeof record.app_version === 'string' && record.app_version
+      ? record.app_version
+      : install?.app_version || 'unknown'
+    const deviceModel = typeof record.device_model === 'string' && record.device_model
+      ? record.device_model
+      : install?.device_model || 'unknown'
     recentActive.push({
       device_hash: hash.slice(0, 10),
       date,
@@ -1563,7 +1607,7 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     const date = shanghaiDate(now - offset * DAY_MS)
     daily.push({ date, active: dailySets.get(date)?.size ?? 0 })
   }
-  // 每台设备每天一条，按服务端收到时间（Asia/Shanghai）倒序，供后台展示最近活跃
+  // 每次 active 上报一条，按服务端收到时间倒序，供后台展示最近活跃
   recentActive.sort((a, b) => (b.recorded_at || b.date).localeCompare(a.recorded_at || a.date))
 
   return json({

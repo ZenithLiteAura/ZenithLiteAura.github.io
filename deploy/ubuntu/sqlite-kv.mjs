@@ -21,6 +21,8 @@ import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 const nowSeconds = () => Math.floor(Date.now() / 1000)
+/** 统计事件存储上限（1 GiB）：超出后拒绝写入，避免撑爆整块系统盘。 */
+const MAX_STORAGE_BYTES = 1024 * 1024 * 1024
 
 export class SqliteKv {
   /** @type {DatabaseSync} */
@@ -31,6 +33,7 @@ export class SqliteKv {
   #stmtList
   #stmtPurge
   #stmtCount
+  #stmtStorageBytes
 
   /** @param {string} dbPath SQLite 文件路径（父目录会自动创建） */
   constructor(dbPath) {
@@ -71,6 +74,10 @@ export class SqliteKv {
     this.#stmtCount = this.#db.prepare(
       'SELECT COUNT(*) AS total FROM kv WHERE substr(name, 1, ?) = ? AND (expires_at IS NULL OR expires_at > ?)',
     )
+    // 统计当前 KV 内容占用（不含 WAL / 索引），用于 1 GiB 上限检查
+    this.#stmtStorageBytes = this.#db.prepare(
+      'SELECT COALESCE(SUM(LENGTH(CAST(name AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0) AS bytes FROM kv',
+    )
   }
 
   /** @param {string} name @returns {Promise<string | null>} */
@@ -94,7 +101,19 @@ export class SqliteKv {
     const expiresAt = typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0
       ? nowSeconds() + Math.ceil(ttl)
       : null
-    this.#stmtPut.run(String(name), String(value), expiresAt)
+    const key = String(name)
+    const val = String(value)
+    const before = Number(this.#stmtStorageBytes.get().bytes ?? 0)
+    const oldRow = this.#stmtGet.get(key)
+    const oldBytes = oldRow ? Buffer.byteLength(key, 'utf8') + Buffer.byteLength(oldRow.value, 'utf8') : 0
+    const newBytes = Buffer.byteLength(key, 'utf8') + Buffer.byteLength(val, 'utf8')
+    // 仅在写入会超过 1 GiB 且确实增加了占用时拒绝；覆盖/缩小仍允许
+    if (before - oldBytes + newBytes > MAX_STORAGE_BYTES && newBytes > oldBytes) {
+      const error = new Error('KV_STORAGE_LIMIT_1GB')
+      error.code = 'KV_STORAGE_LIMIT_1GB'
+      throw error
+    }
+    this.#stmtPut.run(key, val, expiresAt)
   }
 
   /** @param {string} name */

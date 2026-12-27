@@ -233,7 +233,7 @@ export const en: Dict = {
   'admin.nexioStatsSortActive': 'By active users',
   'admin.nexioStatsSortVersion': 'By version number',
   'admin.nexioStatsRecentTitle': 'Recent activity',
-  'admin.nexioStatsRecentHint': 'Asia/Shanghai time, latest 20 device+date active records (anonymous device hashes)',
+  'admin.nexioStatsRecentHint': 'Asia/Shanghai time, latest 20 active events (anonymous device hashes)',
   'admin.nexioStatsRecentTime': 'Active at',
   'admin.nexioStatsRecentDevice': 'Device',
   'admin.nexioStatsRecentVersion': 'Version',

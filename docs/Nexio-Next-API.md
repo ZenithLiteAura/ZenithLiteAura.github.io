@@ -209,14 +209,15 @@
 幂等与统计口径：
 
 - **install**：同一 `device_id` 只计一次安装；首次 install 记录首装时间（服务端收到时间）、版本、平台、设备信息；重复 install 返回 200，不重复计数、不报错。
-- **active**：同一 `device_id` 同一自然日只计一次活跃；自然日按 **Asia/Shanghai（UTC+8）的 `YYYY-MM-DD`** 计算，**以服务端当前时间为准**。重复 active 返回 200，不重复增加 DAU。
+- **active**：每次上报单独追加一条事件记录（不覆盖）；汇总时仍按 `device_id` + 自然日去重计算 DAU（同一设备同一天多次启动只算 1 次活跃），自然日按 **Asia/Shanghai（UTC+8）的 `YYYY-MM-DD`** 计算，**以服务端当前时间为准**。重复 active 返回 200，不重复增加 DAU。
+- **容量保护**：KV 存储上限 1 GiB（按 KV 内容字节计），达到上限时拒绝新增写入并返回 `507`。
 - **限流**：每 IP 每 10 分钟 120 次，超限返回 `429` JSON；限流使用独立前缀 `nexio-next:rl:stats-report:*`，与分享/反馈互不影响。IP 先做 SHA-256 哈希再进入 KV key。
 - **隐私**：`device_id` 以 SHA-256 哈希后作为 KV 键；不保存明文 `device_id`、IP、User-Agent、原始请求体，也不把原始请求体或 `device_id` 写入普通日志。
 
 KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 
 - `nexio-next:stats:install:<deviceHash>`：首次安装记录（JSON）
-- `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>`：每日活跃标记（JSON）
+- `nexio-next:stats:active:<YYYY-MM-DD>:<deviceHash>:<eventId>`：每次活跃上报事件（JSON，追加不覆盖；旧格式 `date:hash` 汇总时仍兼容）
 - `nexio-next:rl:stats-report:<bucket>:<ipHash>`：统计限流计数（TTL）
 
 ### 管理端汇总 `GET /admin/api/nexio/stats`
@@ -259,6 +260,7 @@ KV 键（均在现有 `ADMIN_KV`，独立前缀 `nexio-next:stats:`）：
 - `android`：Android 设备明细；安装数按首次 install 记录统计，活跃数按每台设备最近一次 active 记录统计（每设备只计一次）。字段包含 `installs`、`active`、`app_versions`（应用版本）、`android_versions`（Android 版本）、`device_models`（手机型号）、`brands`（品牌）、`manufacturers`（厂商）、`sdk_levels`（SDK 级别），每项为 `{ installs, active }`，空值归为 `unknown`
 - active 记录会同时保存上报的设备信息；旧 active 记录缺少这些字段时，汇总自动回退到该设备的 install 记录
 - 汇总时对 KV 键/设备哈希去重，重复上报不会重复计数。
+- `recent_active`：最近 20 次 active 上报事件（按服务端收到时间倒序，含匿名设备哈希前 10 位、北京时间、版本、机型），可在后台「匿名统计」页底部查看。
 
 后台 UI：`/admin` 管理首页的「匿名统计」入口打开独立只读页面，显示总安装设备、总活跃设备、今日 DAU，以及 Android 设备明细：Android 版本、应用版本、手机型号、品牌、厂商、SDK 级别（当前只分发 Android，其它平台不在网页端展示）。
 
