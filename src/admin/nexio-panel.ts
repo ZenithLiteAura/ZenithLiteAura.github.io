@@ -26,6 +26,14 @@ type StatsSummary = {
   total_active_devices?: number
   dau?: number
   daily?: Array<{ date: string; active: number }>
+  recent_active?: Array<{
+    device_hash: string
+    date: string
+    recorded_at: string
+    app_version: string
+    device_model: string
+    platform: string
+  }>
   platforms?: Record<string, { installs: number; active: number }>
   versions?: Record<string, { installs: number; active: number }>
   android?: {
@@ -312,6 +320,34 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
       return byInstalls !== 0 ? byInstalls : compareVersionsDesc(a[0], b[0])
     })
 
+    const recent = data.recent_active ?? []
+    const recentCard = h('div', { class: 'admin-stats-col admin-stats-recent' }, [
+      h('div', { class: 'admin-stats-col__head' }, [
+        h('h3', { class: 'admin-stats-sub', text: d['admin.nexioStatsRecentTitle'] }),
+        h('span', { class: 'admin-hint', text: d['admin.nexioStatsRecentHint'] }),
+      ]),
+      ...(recent.length
+        ? [
+            h('div', { class: 'admin-stats-recent__table' }, [
+              h('div', { class: 'admin-stats-recent__head' }, [
+                h('span', { text: d['admin.nexioStatsRecentTime'] }),
+                h('span', { text: d['admin.nexioStatsRecentDevice'] }),
+                h('span', { text: d['admin.nexioStatsRecentVersion'] }),
+                h('span', { text: d['admin.nexioStatsRecentModel'] }),
+              ]),
+              ...recent.map((item) =>
+                h('div', { class: 'admin-stats-recent__row' }, [
+                  h('span', { class: 'mono', text: formatShanghaiTime(item.recorded_at, item.date) }),
+                  h('span', { class: 'mono', text: item.device_hash }),
+                  h('span', { class: 'mono', text: item.app_version || 'unknown' }),
+                  h('span', { text: item.device_model || 'unknown' }),
+                ]),
+              ),
+            ]),
+          ]
+        : [h('p', { class: 'admin-hint', text: d['admin.nexioStatsEmpty'] })]),
+    ])
+
     body.replaceChildren(
       h('div', { class: 'admin-stats-grid' }, [
         tile(d['admin.nexioStatsInstalls'], data.total_installs),
@@ -327,6 +363,7 @@ function statsCard(d: ReturnType<typeof dict>): HTMLElement {
         detailCard(d['admin.nexioStatsManufacturers'], Object.entries(android.manufacturers ?? {})),
         detailCard(d['admin.nexioStatsSdk'], Object.entries(android.sdk_levels ?? {})),
       ]),
+      recentCard,
     )
   }
 
@@ -759,6 +796,17 @@ function formatDateTime(iso: string): string {
   if (Number.isNaN(date.getTime())) return iso || '-'
   const pad = (v: number): string => String(v).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/** 最近活跃时间统一按北京时间（UTC+8）展示，与统计自然日切分口径一致。 */
+function formatShanghaiTime(iso: string, fallbackDate: string): string {
+  const date = new Date(iso)
+  if (!Number.isNaN(date.getTime())) {
+    const shanghai = new Date(date.getTime() + 8 * 60 * 60 * 1000)
+    const pad = (v: number): string => String(v).padStart(2, '0')
+    return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())} ${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}`
+  }
+  return fallbackDate || '-'
 }
 
 function updateCard(d: ReturnType<typeof dict>): HTMLElement {

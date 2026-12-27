@@ -232,6 +232,12 @@ export const en: Dict = {
   'admin.nexioStatsSortLabel': 'App version sorting',
   'admin.nexioStatsSortActive': 'By active users',
   'admin.nexioStatsSortVersion': 'By version number',
+  'admin.nexioStatsRecentTitle': 'Recent activity',
+  'admin.nexioStatsRecentHint': 'Asia/Shanghai time, latest 20 device+date active records (anonymous device hashes)',
+  'admin.nexioStatsRecentTime': 'Active at',
+  'admin.nexioStatsRecentDevice': 'Device',
+  'admin.nexioStatsRecentVersion': 'Version',
+  'admin.nexioStatsRecentModel': 'Model',
 
   'admin.nexioNoticeLevelLabel': 'Notice level',
   'admin.nexioNoticeLevelInfo': 'info — Dismissible by outside tap/back',

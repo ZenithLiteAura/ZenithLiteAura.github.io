@@ -1478,6 +1478,15 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     sdkLevel: number
   }
   const latestByDevice = new Map<string, ActiveDeviceInfo>()
+  type RecentActive = {
+    device_hash: string
+    date: string
+    recorded_at: string
+    app_version: string
+    device_model: string
+    platform: StatsPlatform
+  }
+  const recentActive: RecentActive[] = []
   for (const key of activeKeys) {
     const rest = key.slice(STATS_ACTIVE_PREFIX.length)
     const sep = rest.indexOf(':')
@@ -1502,9 +1511,11 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     let androidVersion = install?.android_version || 'unknown'
     let sdkLevel = install?.sdk_level ?? 0
     const raw = await kv.get(key)
+    let recordedAt = ''
     if (raw) {
       try {
         const record = JSON.parse(raw) as Partial<StatsActiveRecord>
+        if (typeof record.recorded_at === 'string') recordedAt = record.recorded_at
         if (typeof record.platform === 'string' && STATS_PLATFORM_SET.has(record.platform)) {
           platform = record.platform as StatsPlatform
         }
@@ -1522,6 +1533,14 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     if (!prev || date > prev.date) {
       latestByDevice.set(hash, { date, platform, version, deviceModel, brand, manufacturer, androidVersion, sdkLevel })
     }
+    recentActive.push({
+      device_hash: hash.slice(0, 10),
+      date,
+      recorded_at: recordedAt,
+      app_version: version,
+      device_model: deviceModel,
+      platform,
+    })
   }
 
   for (const item of latestByDevice.values()) {
@@ -1544,6 +1563,8 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
     const date = shanghaiDate(now - offset * DAY_MS)
     daily.push({ date, active: dailySets.get(date)?.size ?? 0 })
   }
+  // 每台设备每天一条，按服务端收到时间（Asia/Shanghai）倒序，供后台展示最近活跃
+  recentActive.sort((a, b) => (b.recorded_at || b.date).localeCompare(a.recorded_at || a.date))
 
   return json({
     ok: true,
@@ -1563,6 +1584,7 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
       manufacturers: sortedCounts(android.manufacturers),
       sdk_levels: sortedCounts(android.sdk_levels),
     },
+    recent_active: recentActive.slice(0, 20),
   })
 }
 
