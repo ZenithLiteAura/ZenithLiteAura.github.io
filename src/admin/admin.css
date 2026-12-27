@@ -348,9 +348,9 @@
   .admin-stats-grid{ grid-template-columns:1fr }
   .admin-stats-breakdown{ grid-template-columns:1fr }
   .admin-stats-recent__head,
-  .admin-stats-recent__row{ grid-template-columns:1.2fr .8fr 1fr; font-size:.72rem }
-  .admin-stats-recent__head > span:nth-child(4),
-  .admin-stats-recent__row > span:nth-child(4){ display:none }
+  .admin-stats-recent__row{ grid-template-columns:1.2fr 1fr 1.2fr; font-size:.72rem }
+  .admin-stats-recent__head > span:nth-child(2),
+  .admin-stats-recent__row > span:nth-child(2){ display:none }
 }
 
 
