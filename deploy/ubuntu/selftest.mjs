@@ -301,7 +301,7 @@ async function main() {
   response = await call('/Nexio-Next/api/update/history', { method: 'POST', body: '{}' })
   check('公开全版本更新历史 POST 405', response.status === 405, response.status)
 
-  // 6d) 双通道更新接口：Stable / Beta 槽位与历史互相隔离；不带 channel（Old）只改老接口
+  // 6d) 双通道更新接口：Stable / Beta 槽位隔离；老接口与 Stable 完全同源一致
   {
     const tinyApk = (seed) => {
       const b = Buffer.alloc(4096, seed)
@@ -312,9 +312,9 @@ async function main() {
       method: 'POST', headers: authHeaders,
       body: JSON.stringify({ base64: tinyApk(11), tag: '9.1.0-stable-selftest', channel: 'stable', version_code: 911 }),
     }))
-    check('channel=stable 上传写双通道 Stable（version_code 911，不动老接口）',
+    check('channel=stable 上传后老接口与 Stable 返回完全一致（同源）',
       upS.ok === true && upS.active?.prerelease === false && upS.active?.version_code === 911 &&
-      (await readJson(await call('/Nexio-Next/api/update'))).tag === '',
+      (await readJson(await call('/Nexio-Next/api/update'))).tag === 'v9.1.0-stable-selftest',
       JSON.stringify(upS.active).slice(0, 200))
     const upB = await readJson(await call('/admin/api/nexio/update/upload-apk', {
       method: 'POST', headers: authHeaders,
@@ -323,12 +323,12 @@ async function main() {
     const legacyAfter = await readJson(await call('/Nexio-Next/api/update'))
     const pubS = await readJson(await call('/Nexio-Next/api/update/channel/stable'))
     const pubB = await readJson(await call('/Nexio-Next/api/update/channel/beta'))
-    check('上传 Beta 不污染双通道 Stable 槽位和老接口',
+    check('上传 Beta 不影响 Stable / 老接口',
       upB.ok === true && upB.active?.prerelease === true && upB.active?.version_code === 921 &&
-      legacyAfter.tag === '' &&
+      legacyAfter.tag === 'v9.1.0-stable-selftest' && JSON.stringify(legacyAfter) === JSON.stringify(pubS) &&
       pubS.tag === 'v9.1.0-stable-selftest' && pubB.tag === 'v9.2.0-beta1-selftest' && pubB.prerelease === true && pubB.version_code === 921,
       JSON.stringify({ upB: upB.active, legacyAfter, pubS, pubB }).slice(0, 300))
-    // Old 老接口上传（不带 channel）：只写 UPDATE_KEY，不动 Stable/Beta
+    // Old / 不带 channel 上传：统一写入 Stable 槽位，老接口与新 Stable 一起更新
     const upOld = await readJson(await call('/admin/api/nexio/update/upload-apk', {
       method: 'POST', headers: authHeaders,
       body: JSON.stringify({ base64: tinyApk(33), tag: '9.0.0-old-selftest' }),
@@ -336,9 +336,10 @@ async function main() {
     const legacyAfterOld = await readJson(await call('/Nexio-Next/api/update'))
     const pubSAfterOld = await readJson(await call('/Nexio-Next/api/update/channel/stable'))
     const pubBAfterOld = await readJson(await call('/Nexio-Next/api/update/channel/beta'))
-    check('不带 channel（Old）上传只改老接口 /api/update，不动新 Stable/Beta',
+    check('不带 channel（Old）上传写入 Stable 槽位，老接口与新 Stable 同步一致、Beta 不变',
       upOld.ok === true && legacyAfterOld.tag === 'v9.0.0-old-selftest' &&
-      pubSAfterOld.tag === 'v9.1.0-stable-selftest' && pubBAfterOld.tag === 'v9.2.0-beta1-selftest',
+      pubSAfterOld.tag === 'v9.0.0-old-selftest' && JSON.stringify(legacyAfterOld) === JSON.stringify(pubSAfterOld) &&
+      pubBAfterOld.tag === 'v9.2.0-beta1-selftest',
       JSON.stringify({ legacyAfterOld, pubSAfterOld, pubBAfterOld }).slice(0, 300))
     const delB = await readJson(await call('/admin/api/nexio/update/history/delete', {
       method: 'POST', headers: authHeaders,
@@ -347,9 +348,13 @@ async function main() {
     const pubBAfter = await readJson(await call('/Nexio-Next/api/update/channel/beta'))
     const pubSAfter = await readJson(await call('/Nexio-Next/api/update/channel/stable'))
     check('删除 Beta 后 Beta 公开接口回退 Stable 且 Stable 不变',
-      delB.clearedActive === true && pubBAfter.tag === pubSAfter.tag && pubSAfter.tag === 'v9.1.0-stable-selftest',
+      delB.clearedActive === true && pubBAfter.tag === pubSAfter.tag && pubSAfter.tag === 'v9.0.0-old-selftest',
       JSON.stringify({ delB, pubBAfter, pubSAfter }).slice(0, 250))
-    // 清理 selftest 槽位，避免回退读到残留
+    // 清理 selftest 槽位与历史，避免公开历史断言读到残留
+    const shClean = await readJson(await call('/admin/api/nexio/update/history', { headers: { cookie } }))
+    for (const item of shClean.history || []) {
+      await call('/admin/api/nexio/update/history/delete', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: item.id, channel: 'stable' }) })
+    }
     await call('/admin/api/nexio/update?channel=stable', { method: 'DELETE', headers: authHeaders })
     await call('/admin/api/nexio/update', { method: 'DELETE', headers: authHeaders })
     const pubSAfterClean = await readJson(await call('/Nexio-Next/api/update/channel/stable'))

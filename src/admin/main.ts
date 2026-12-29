@@ -145,7 +145,7 @@ function adminTopbar(d: ReturnType<typeof dict>, title: string, showBack: boolea
     const options: Array<{ label: string; active: boolean; next: UpdateRouteParams; title: string }> = [
       { label: 'Stable 新版', active: !route.old && route.channel === 'stable', next: { old: false, channel: 'stable' }, title: '新版双通道 Stable（/api/update/channel/stable）' },
       { label: 'Beta 新版', active: !route.old && route.channel === 'beta', next: { old: false, channel: 'beta' }, title: '新版双通道 Beta（/api/update/channel/beta）' },
-      { label: 'Old 老接口', active: route.old, next: { old: true, channel: 'stable' }, title: 'Old 老接口（带 old 参数，管理 /api/update 供旧版本使用）' },
+      { label: 'Old 老接口（同源）', active: route.old, next: { old: true, channel: 'stable' }, title: 'Old 老接口 /api/update（与 Stable 共用同一份存储）' },
     ]
     for (const opt of options) {
       const btn = h('button', {

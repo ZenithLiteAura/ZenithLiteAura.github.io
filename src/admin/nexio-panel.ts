@@ -828,15 +828,13 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
     autocomplete: 'off',
     spellcheck: 'false',
   })
-  const versionCodeInput = isLegacy
-    ? null
-    : h('input', {
+  const versionCodeInput = h('input', {
         class: 'admin-input',
         type: 'number',
-        placeholder: isBeta ? '如 261' : '如 259',
+        placeholder: isBeta ? '如 266' : '如 266',
         min: '0',
         step: '1',
-      })
+  })
   const fileInput = h('input', {
     class: 'admin-input admin-update-file',
     type: 'file',
@@ -859,9 +857,7 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
   const prerelease = h('input', { type: 'checkbox' })
   const sha256 = h('input', { class: 'admin-input', type: 'text', placeholder: '64 位十六进制（可选）', spellcheck: 'false' })
   const size = h('input', { class: 'admin-input', type: 'number', placeholder: 'APK 字节大小（可选）', min: '0' })
-  const versionCode = isLegacy
-    ? null
-    : h('input', { class: 'admin-input', type: 'number', placeholder: isBeta ? '261' : '259', min: '0' })
+  const versionCode = h('input', { class: 'admin-input', type: 'number', placeholder: '266', min: '0' })
   const priority = h('input', { class: 'admin-input', type: 'text', value: 'vps,gitee,github,lanzou' })
   const urlInputs: Record<string, HTMLInputElement> = {
     vps: h('input', { class: 'admin-input', type: 'url', placeholder: 'https://zenithliteaura.site/Nexio-Next/releases/v.../app.apk' }),
@@ -937,7 +933,7 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               id: entry.id,
-              channel: isLegacy ? 'old' : isBeta ? 'beta' : 'stable',
+              ...(isBeta ? { channel: 'beta' } : { channel: 'stable' }),
             }),
           })
           if (!res.ok) {
@@ -966,7 +962,7 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               id: entry.id,
-              channel: isLegacy ? 'old' : isBeta ? 'beta' : 'stable',
+              ...(isBeta ? { channel: 'beta' } : { channel: 'stable' }),
             }),
           })
           if (!res.ok) {
@@ -1060,8 +1056,8 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
               filename: file.name,
               ...(explicitTag ? { tag: explicitTag } : {}),
               // legacy（带 old 参数）不发送 channel / version_code，完全复刻旧接口调用
-              ...(isLegacy ? {} : { channel: isBeta ? 'beta' : 'stable' }),
-              ...(!isLegacy && vcText ? { version_code: Number(vcText) } : {}),
+              channel: isBeta ? 'beta' : 'stable',
+              ...(vcText ? { version_code: Number(vcText) } : {}),
             }),
           })
           if (!res.ok) {
@@ -1101,7 +1097,7 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          ...(isLegacy ? {} : { channel: isBeta ? 'beta' : 'stable' }),
+          ...(isBeta ? { channel: 'beta' } : { channel: 'stable' }),
           tag: tag.value.trim(),
           name: name.value.trim(),
           notes: notes.value.trim(),
@@ -1136,11 +1132,7 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
 
   clear.addEventListener('click', () => {
     void (async () => {
-      const delUrl = isLegacy
-        ? `${NEXIO_ADMIN_API}/update`
-        : isBeta
-          ? `${NEXIO_ADMIN_API}/update/beta`
-          : `${NEXIO_ADMIN_API}/update?channel=stable`
+      const delUrl = isBeta ? `${NEXIO_ADMIN_API}/update/beta` : `${NEXIO_ADMIN_API}/update?channel=stable`
       const res = await request(delUrl, { method: 'DELETE' })
       if (res.ok) {
         active = null
@@ -1156,8 +1148,8 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
   const load = async (): Promise<void> => {
     historyList.replaceChildren(h('p', { class: 'admin-hint', text: d['admin.nexioUpdateHistoryLoading'] }))
     const [updRes, histRes] = await Promise.all([
-      request(`${NEXIO_ADMIN_API}/${isLegacy ? 'update' : isBeta ? 'update/beta' : 'update?channel=stable'}`),
-      request(`${NEXIO_ADMIN_API}/${isLegacy ? 'update/history' : isBeta ? 'update/beta/history' : 'update/stable/history'}`),
+      request(`${NEXIO_ADMIN_API}/${isBeta ? 'update/beta' : 'update?channel=stable'}`),
+      request(`${NEXIO_ADMIN_API}/${isBeta ? 'update/beta/history' : 'update/stable/history'}`),
     ])
     let problem = ''
     if (updRes.ok) {
@@ -1188,10 +1180,10 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
       ? 'Beta 预发布通道 /Nexio-Next/api/update/channel/beta'
       : 'Stable 稳定通道 /Nexio-Next/api/update/channel/stable'
   const modeHint = isLegacy
-    ? 'Old 模式（带 old 参数）：管理旧客户端读取的单一接口 /Nexio-Next/api/update。上传或切换会改变旧版本 App 收到的正式版；不会触碰上方新的 Stable / Beta 双通道槽位。'
+    ? 'Old 老接口 /Nexio-Next/api/update 与新 Stable /api/update/channel/stable 现已共用同一份 Stable 存储。本页上传/切换等同于修改 Stable 正式版，两个接口会同时更新为一致内容。'
     : isBeta
       ? '管理新版 App「Beta 通道」专属下发（Beta 槽位）。上传或切换只更新 Beta 通道，不影响 Stable 正式版，也不影响 Old 老接口。Beta 未配置时 /channel/beta 自动回退返回 Stable 版本。'
-      : '管理新版 App「Stable 通道」专属下发（Stable 槽位）。上传或切换只更新 Stable 通道，不影响 Beta 预发布版，也不影响 Old 老接口。'
+      : '管理新版 App「Stable 通道」专属下发（Stable 槽位）。上传或切换会同时更新 Stable 接口与老接口 /Nexio-Next/api/update（两者同源一致），不影响 Beta 预发布版。'
 
   const endpoints = [
     h('span', { class: 'admin-endpoint-chip' }, [
