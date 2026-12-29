@@ -40,6 +40,8 @@ const NOTICE_CONTENT_MAX = 4000
 const NOTICE_LEVELS = new Set(['info', 'warning', 'critical'])
 const UPDATE_KEY = 'nexio-next:update'
 const UPDATE_HISTORY_KEY = 'nexio-next:update-history'
+const UPDATE_STABLE_KEY = 'nexio-next:update:stable'
+const UPDATE_STABLE_HISTORY_KEY = 'nexio-next:update:history:stable'
 const UPDATE_BETA_KEY = 'nexio-next:update:beta'
 const UPDATE_HISTORY_BETA_KEY = 'nexio-next:update:history:beta'
 const UPDATE_HISTORY_MAX = 10
@@ -827,7 +829,8 @@ async function getPublicChannelUpdate(env: Env, channel: 'stable' | 'beta'): Pro
     const beta = await readStoredUpdate(env, UPDATE_BETA_KEY)
     if (beta) return json(withVersionCode(beta))
   }
-  const stable = await readStoredUpdate(env, UPDATE_KEY)
+  // 优先读独立的新 Stable 槽位；尚未初始化时回退 Old 老接口配置，保证迁移期不断档
+  const stable = (await readStoredUpdate(env, UPDATE_STABLE_KEY)) ?? (await readStoredUpdate(env, UPDATE_KEY))
   if (!stable) return json({ tag: '' })
   return json(withVersionCode(stable))
 }
@@ -860,8 +863,15 @@ async function getPublicUpdateHistory(request: Request, env: Env): Promise<Respo
   return json({ history }, 200, PUBLIC_UPDATE_HISTORY_CORS)
 }
 
-async function adminGetUpdate(env: Env): Promise<Response> {
-  const cfg = await readStoredUpdate(env)
+async function adminGetUpdate(env: Env, request?: Request): Promise<Response> {
+  const channel = request ? new URL(request.url).searchParams.get('channel') : null
+  const key = channel === 'stable' ? UPDATE_STABLE_KEY : channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY
+  const cfg = await readStoredUpdate(env, key)
+  if (channel === 'stable' && !cfg) {
+    // 尚未写入新 Stable 槽位时回退 Old 当前配置供展示
+    const legacy = await readStoredUpdate(env, UPDATE_KEY)
+    return json({ update: legacy ? withVersionCode(legacy) : null, channel: 'stable' })
+  }
   return json({ update: cfg })
 }
 
@@ -871,16 +881,25 @@ async function adminSaveUpdate(request: Request, env: Env): Promise<Response> {
   const raw = await readJsonBody(request, 64 * 1024)
   if (raw instanceof Response) return raw
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
-  const parsed = parseUpdateConfig(raw, await readStoredUpdate(env))
+  const ch = typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : new URL(request.url).searchParams.get('channel') ?? ''
+  if (ch && ch !== 'stable' && ch !== 'beta') return errorResponse(400, 'channel 只能是 stable 或 beta')
+  // 带 channel（stable/beta）走双通道槽位；不带 channel（Old 或老调用）走老 UPDATE_KEY
+  const key = ch === 'beta' ? UPDATE_BETA_KEY : ch === 'stable' ? UPDATE_STABLE_KEY : UPDATE_KEY
+  const body = ch === 'beta' ? { ...raw, prerelease: true, force: false } : ch === 'stable' ? { ...raw, prerelease: false } : raw
+  const prev = ch === 'stable' ? await readStoredUpdate(env, UPDATE_STABLE_KEY) : await readStoredUpdate(env, key)
+  const parsed = parseUpdateConfig(body, prev)
   if (typeof parsed === 'string') return errorResponse(400, parsed)
-  await kv.put(UPDATE_KEY, JSON.stringify(parsed))
+  await kv.put(key, JSON.stringify(parsed))
   return json({ ok: true, update: parsed })
 }
 
-async function adminDeleteUpdate(env: Env): Promise<Response> {
+async function adminDeleteUpdate(request?: Request, env?: Env): Promise<Response> {
+  if (!env) return errorResponse(503, '服务未配置')
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
-  await kv.delete(UPDATE_KEY)
+  const ch = request ? new URL(request.url).searchParams.get('channel') : null
+  const key = ch === 'beta' ? UPDATE_BETA_KEY : ch === 'stable' ? UPDATE_STABLE_KEY : UPDATE_KEY
+  await kv.delete(key)
   return json({ ok: true })
 }
 
@@ -894,7 +913,25 @@ interface UpdateHistoryEntry {
   config: UpdateConfig
 }
 
-type UpdateChannelKind = 'stable' | 'beta'
+function historyKeyForSlot(slot: 'legacy' | 'stable' | 'beta'): string {
+  if (slot === 'beta') return UPDATE_HISTORY_BETA_KEY
+  if (slot === 'stable') return UPDATE_STABLE_HISTORY_KEY
+  return UPDATE_HISTORY_KEY
+}
+
+function configKeyForSlot(slot: 'legacy' | 'stable' | 'beta'): string {
+  if (slot === 'beta') return UPDATE_BETA_KEY
+  if (slot === 'stable') return UPDATE_STABLE_KEY
+  return UPDATE_KEY
+}
+
+async function readAllHistories(env: Env): Promise<UpdateHistoryEntry[][]> {
+  return Promise.all([
+    readUpdateHistory(env, UPDATE_HISTORY_KEY),
+    readUpdateHistory(env, UPDATE_STABLE_HISTORY_KEY),
+    readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY),
+  ])
+}
 
 async function readUpdateHistory(env: Env, key = UPDATE_HISTORY_KEY): Promise<UpdateHistoryEntry[]> {
   const kv = env.ADMIN_KV
@@ -930,8 +967,12 @@ async function pruneUpdateHistory(
 ): Promise<UpdateHistoryEntry[]> {
   const kept = entries.slice(0, UPDATE_HISTORY_MAX)
   const evicted = entries.slice(UPDATE_HISTORY_MAX)
-  // 跨通道共享磁盘清理保护：同时被另一通道历史引用的文件绝不删
-  const otherHistory = await readUpdateHistory(env, historyKey === UPDATE_HISTORY_KEY ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY)
+  // 跨槽位共享磁盘清理保护：只读「另外两个」槽位的历史（不能读自己未覆盖的旧列表，否则被淘汰项自我引用删不掉）
+  const allKeys = [UPDATE_HISTORY_KEY, UPDATE_STABLE_HISTORY_KEY, UPDATE_HISTORY_BETA_KEY]
+  const otherLists = await Promise.all(
+    allKeys.filter((k) => k !== historyKey).map((k) => readUpdateHistory(env, k)),
+  )
+  const otherHistory = otherLists.flat()
   if (evicted.length > 0 && typeof process !== 'undefined' && process.versions?.node) {
     try {
       const fs = await import('node:fs/promises')
@@ -1003,11 +1044,16 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
 
   // channel 可选，缺省 stable（老客户端/老调用行为完全不变）；支持 query ?channel=beta 或 JSON 字段 channel
   const urlChannel = new URL(request.url).searchParams.get('channel')
-  const rawChannel = (typeof raw.channel === 'string' ? raw.channel : urlChannel ?? 'stable').trim().toLowerCase()
-  if (rawChannel !== 'stable' && rawChannel !== 'beta') {
-    return errorResponse(400, 'channel 只能是 stable 或 beta')
+  const rawChannel = (typeof raw.channel === 'string' ? raw.channel : urlChannel ?? '').trim().toLowerCase()
+  if (rawChannel && rawChannel !== 'stable' && rawChannel !== 'beta' && rawChannel !== 'legacy' && rawChannel !== 'old') {
+    return errorResponse(400, 'channel 只能是 stable、beta 或 old（老接口）')
   }
-  const channel: UpdateChannelKind = rawChannel
+  // 不传 channel / 传 old：写老接口 UPDATE_KEY（与加 channel 参数之前完全一致）
+  // 传 stable / beta：写新版双通道独立槽位，互不污染老接口
+  const forceOld = raw.old === true || new URL(request.url).searchParams.get('old') !== null
+  const slot: 'legacy' | 'stable' | 'beta' =
+    forceOld || rawChannel === 'old' || rawChannel === 'legacy' ? 'legacy' : rawChannel === 'stable' ? 'stable' : rawChannel === 'beta' ? 'beta' : 'legacy'
+  const isBetaSlot = slot === 'beta'
   let versionCode = 0
   if (raw.version_code !== undefined && raw.version_code !== null && raw.version_code !== '') {
     const vc = Number(raw.version_code)
@@ -1061,8 +1107,8 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
     tag,
     name: `Nexio Next ${tag}`,
     notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, UPDATE_NOTES_MAX) : '',
-    force: channel === 'beta' ? false : raw.force === true,
-    prerelease: channel === 'beta',
+    force: isBetaSlot ? false : raw.force === true,
+    prerelease: isBetaSlot,
     version_code: versionCode,
     sha256: digest,
     size: bytes.byteLength,
@@ -1081,15 +1127,15 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
     config: cfg,
   }
 
-  const cfgKey = channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY
-  const historyKey = channel === 'beta' ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY
+  const cfgKey = configKeyForSlot(slot)
+  const historyKey = historyKeyForSlot(slot)
   const history = await readUpdateHistory(env, historyKey)
   const nextHistory = await pruneUpdateHistory(env, [entry, ...history], historyKey)
   await kv.put(cfgKey, JSON.stringify(cfg))
 
   return json({
     ok: true,
-    channel,
+    channel: isBetaSlot ? 'beta' : slot,
     active: cfg,
     item: entry,
     history: nextHistory,
@@ -1104,35 +1150,33 @@ async function adminActivateUpdate(request: Request, env: Env): Promise<Response
   if (raw instanceof Response) return raw
   if (!isObject(raw) || typeof raw.id !== 'string') return errorResponse(400, '缺少 id')
 
-  const requestedChannel = typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : ''
-  let channel: UpdateChannelKind | null =
-    requestedChannel === 'beta' ? 'beta' : requestedChannel === 'stable' ? 'stable' : null
-  if (!channel) {
-    const inStable = (await readUpdateHistory(env, UPDATE_HISTORY_KEY)).some((x) => x.id === raw.id)
-    if (inStable) {
-      channel = 'stable'
-    } else {
-      const inBeta = (await readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY)).some((x) => x.id === raw.id)
-      if (inBeta) channel = 'beta'
-    }
+  const requestedChannel = raw.old === true ? 'old' : typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : ''
+  let slot: 'legacy' | 'stable' | 'beta' | null =
+    requestedChannel === 'beta' ? 'beta' : requestedChannel === 'stable' ? 'stable' : requestedChannel === 'old' || requestedChannel === 'legacy' ? 'legacy' : null
+  if (!slot) {
+    // 不带 channel：老逻辑——只在老历史里找，写老接口 UPDATE_KEY；找不到才在 Stable/Beta 历史里找对应槽位
+    const [legacyHist, dualStableHist, betaHist] = await readAllHistories(env)
+    if (legacyHist.some((x) => x.id === raw.id)) slot = 'legacy'
+    else if (dualStableHist.some((x) => x.id === raw.id)) slot = 'stable'
+    else if (betaHist.some((x) => x.id === raw.id)) slot = 'beta'
   }
-  if (!channel) return errorResponse(404, '历史记录不存在或已超出 10 条被清理')
+  if (!slot) return errorResponse(404, '历史记录不存在或已超出 10 条被清理')
 
-  const historyKey = channel === 'beta' ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY
+  const historyKey = historyKeyForSlot(slot)
   const history = await readUpdateHistory(env, historyKey)
   const found = history.find((x) => x.id === raw.id)
   if (!found) return errorResponse(404, '历史记录不存在或已超出 10 条被清理')
 
   const cfg: UpdateConfig = {
     ...found.config,
-    prerelease: channel === 'beta' ? true : false,
-    ...(channel === 'beta' ? { force: false } : {}),
+    prerelease: slot === 'beta' ? true : false,
+    ...(slot === 'beta' ? { force: false } : {}),
     version_code: Number(found.config.version_code) > 0 ? Number(found.config.version_code) : 0,
     updated_at: new Date().toISOString(),
   }
-  await kv.put(channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY, JSON.stringify(cfg))
+  await kv.put(configKeyForSlot(slot), JSON.stringify(cfg))
   // 历史始终按上传时间倒序；切换只改变当前下发版本，不打乱「最近 10 条」的淘汰顺序
-  return json({ ok: true, channel, active: cfg, history })
+  return json({ ok: true, channel: slot === 'legacy' ? 'old' : slot, slot, active: cfg, history })
 }
 
 /** 删除指定历史 APK 记录（只清理对应通道的配置；若它是另一通道 active 引用的文件，绝不删文件）。 */
@@ -1143,16 +1187,18 @@ async function adminDeleteUpdateHistoryItem(request: Request, env: Env): Promise
   if (raw instanceof Response) return raw
   if (!isObject(raw) || typeof raw.id !== 'string') return errorResponse(400, '缺少 id')
 
-  const requestedChannel = typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : ''
-  let channel: UpdateChannelKind | null =
-    requestedChannel === 'beta' ? 'beta' : requestedChannel === 'stable' ? 'stable' : null
-  if (!channel) {
-    if ((await readUpdateHistory(env, UPDATE_HISTORY_KEY)).some((x) => x.id === raw.id)) channel = 'stable'
-    else if ((await readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY)).some((x) => x.id === raw.id)) channel = 'beta'
+  const requestedChannel = raw.old === true ? 'old' : typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : ''
+  let slot: 'legacy' | 'stable' | 'beta' | null =
+    requestedChannel === 'beta' ? 'beta' : requestedChannel === 'stable' ? 'stable' : requestedChannel === 'old' || requestedChannel === 'legacy' ? 'legacy' : null
+  if (!slot) {
+    const [legacyHist, dualStableHist, betaHist] = await readAllHistories(env)
+    if (legacyHist.some((x) => x.id === raw.id)) slot = 'legacy'
+    else if (dualStableHist.some((x) => x.id === raw.id)) slot = 'stable'
+    else if (betaHist.some((x) => x.id === raw.id)) slot = 'beta'
   }
-  if (!channel) return errorResponse(404, '记录不存在')
+  if (!slot) return errorResponse(404, '记录不存在')
 
-  const historyKey = channel === 'beta' ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY
+  const historyKey = historyKeyForSlot(slot)
   const history = await readUpdateHistory(env, historyKey)
   const target = history.find((x) => x.id === raw.id)
   if (!target) return errorResponse(404, '记录不存在')
@@ -1160,23 +1206,27 @@ async function adminDeleteUpdateHistoryItem(request: Request, env: Env): Promise
   const next = history.filter((x) => x.id !== target.id)
   await kv.put(historyKey, JSON.stringify(next))
 
-  const current = await readStoredUpdate(env, channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY)
+  const current = await readStoredUpdate(env, configKeyForSlot(slot))
   let clearedActive = false
   if (current && current.urls.vps === target.url) {
-    await kv.delete(channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY)
+    await kv.delete(configKeyForSlot(slot))
     clearedActive = true
   }
 
-  // 只有没有任何历史（两个通道都算）引用时才删除磁盘文件；active 槽位若仍指向同一文件也不删
+  // 只有没有任何历史引用时才删除磁盘文件；active 槽位若仍指向同一文件也不删
   if (typeof process !== 'undefined' && process.versions?.node) {
     try {
       const rel = historyRelPath(target)
-      const otherHistory = await readUpdateHistory(env, channel === 'beta' ? UPDATE_HISTORY_KEY : UPDATE_HISTORY_BETA_KEY)
-      const otherActive = await readStoredUpdate(env, channel === 'beta' ? UPDATE_KEY : UPDATE_BETA_KEY)
+      const allHist = (await readAllHistories(env)).flat()
+      const otherActives = await Promise.all([
+        readStoredUpdate(env, UPDATE_KEY),
+        readStoredUpdate(env, UPDATE_STABLE_KEY),
+        readStoredUpdate(env, UPDATE_BETA_KEY),
+      ])
       const stillUsed =
         next.some((x) => historyRelPath(x) === rel) ||
-        otherHistory.some((x) => historyRelPath(x) === rel) ||
-        Boolean(otherActive && historyRelPath({ url: otherActive.urls.vps } as UpdateHistoryEntry) === rel)
+        allHist.some((x) => historyRelPath(x) === rel) ||
+        otherActives.some((cfg) => Boolean(cfg && historyRelPath({ url: cfg.urls.vps } as UpdateHistoryEntry) === rel))
       if (rel && !rel.includes('..') && !stillUsed) {
         const fs = await import('node:fs/promises')
         const dir = process.env?.APK_DIR || '/srv/zenithliteaura/apk'
@@ -1870,9 +1920,9 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     return errorResponse(405, '方法不允许')
   }
   if (subroute === 'update') {
-    if (method === 'GET') return adminGetUpdate(env)
+    if (method === 'GET') return adminGetUpdate(env, request)
     if (method === 'POST') return adminSaveUpdate(request, env)
-    if (method === 'DELETE') return adminDeleteUpdate(env)
+    if (method === 'DELETE') return adminDeleteUpdate(request, env)
     return errorResponse(405, '方法不允许')
   }
   if (subroute === 'update/upload-apk') {
@@ -1880,13 +1930,37 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     return adminUploadApk(request, env)
   }
   if (subroute === 'update/beta') {
-    if (method !== 'GET') return errorResponse(405, '方法不允许')
-    const cfg = await readStoredUpdate(env, UPDATE_BETA_KEY)
-    return json({ update: cfg ? withVersionCode(cfg) : null })
+    const betaKv = env.ADMIN_KV
+    if (method === 'GET') {
+      const cfg = await readStoredUpdate(env, UPDATE_BETA_KEY)
+      return json({ update: cfg ? withVersionCode(cfg) : null })
+    }
+    if (method === 'POST') {
+      const parsed = await readJsonBody(request, 64 * 1024)
+      if (parsed instanceof Response) return parsed
+      if (!isObject(parsed)) return errorResponse(400, '请求体必须是 JSON 对象')
+      const body = { ...parsed, prerelease: true, force: false }
+      const prev = await readStoredUpdate(env, UPDATE_BETA_KEY)
+      const next = parseUpdateConfig(body, prev)
+      if (typeof next === 'string') return errorResponse(400, next)
+      if (!betaKv) return errorResponse(503, '服务未配置')
+      await betaKv.put(UPDATE_BETA_KEY, JSON.stringify(next))
+      return json({ ok: true, channel: 'beta', update: next })
+    }
+    if (method === 'DELETE') {
+      if (!betaKv) return errorResponse(503, '服务未配置')
+      await betaKv.delete(UPDATE_BETA_KEY)
+      return json({ ok: true, clearedActive: true, channel: 'beta' })
+    }
+    return errorResponse(405, '方法不允许')
   }
   if (subroute === 'update/beta/history') {
     if (method !== 'GET') return errorResponse(405, '方法不允许')
     return json({ history: await readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY) })
+  }
+  if (subroute === 'update/stable/history') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    return json({ history: await readUpdateHistory(env, UPDATE_STABLE_HISTORY_KEY) })
   }
   if (subroute === 'update/activate') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')

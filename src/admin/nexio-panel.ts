@@ -761,6 +761,7 @@ type UpdateConfigRow = {
   notes?: string
   force?: boolean
   prerelease?: boolean
+  version_code?: number
   sha256?: string
   size?: number
   urls?: { vps?: string; gitee?: string; github?: string; lanzou?: string }
@@ -809,16 +810,33 @@ function formatShanghaiTime(iso: string, fallbackDate: string): string {
   return fallbackDate || '-'
 }
 
-function updateCard(d: ReturnType<typeof dict>): HTMLElement {
+/** 版本分发模式：
+ * - dual-stable / dual-beta（默认）：管新的双通道（写对应 Stable / Beta 槽位，带 channel、带 version_code）；
+ * - legacy：加 `old` 参数后的「Old（老接口）」模式，行为与加参数前完全一样（不带 channel、写老 Stable UPDATE_KEY，供旧 API 使用）。
+ */
+type UpdateMode = 'dual-stable' | 'dual-beta' | 'legacy'
+
+function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
+  const isLegacy = mode === 'legacy'
+  const isBeta = mode === 'dual-beta'
   // 主流程：选择 APK → 一键上传并自动成为当前下发版本
   const uploadTag = h('input', {
     class: 'admin-input',
     type: 'text',
-    placeholder: 'v2.1.0（选填）',
+    placeholder: isBeta ? 'v2.5.6-beta1（选填）' : 'v2.1.0（选填，留空自动识别）',
     maxLength: 32,
     autocomplete: 'off',
     spellcheck: 'false',
   })
+  const versionCodeInput = isLegacy
+    ? null
+    : h('input', {
+        class: 'admin-input',
+        type: 'number',
+        placeholder: isBeta ? '如 261' : '如 259',
+        min: '0',
+        step: '1',
+      })
   const fileInput = h('input', {
     class: 'admin-input admin-update-file',
     type: 'file',
@@ -841,6 +859,9 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
   const prerelease = h('input', { type: 'checkbox' })
   const sha256 = h('input', { class: 'admin-input', type: 'text', placeholder: '64 位十六进制（可选）', spellcheck: 'false' })
   const size = h('input', { class: 'admin-input', type: 'number', placeholder: 'APK 字节大小（可选）', min: '0' })
+  const versionCode = isLegacy
+    ? null
+    : h('input', { class: 'admin-input', type: 'number', placeholder: isBeta ? '261' : '259', min: '0' })
   const priority = h('input', { class: 'admin-input', type: 'text', value: 'vps,gitee,github,lanzou' })
   const urlInputs: Record<string, HTMLInputElement> = {
     vps: h('input', { class: 'admin-input', type: 'url', placeholder: 'https://zenithliteaura.site/Nexio-Next/releases/v.../app.apk' }),
@@ -870,8 +891,11 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
     tag.value = cfg?.tag ?? ''
     name.value = cfg?.name ?? ''
     notes.value = cfg?.notes ?? ''
-    force.checked = Boolean(cfg?.force)
-    prerelease.checked = Boolean(cfg?.prerelease)
+    force.checked = isBeta ? false : Boolean(cfg?.force)
+    prerelease.checked = isBeta ? true : Boolean(cfg?.prerelease)
+    prerelease.disabled = isBeta
+    force.disabled = isBeta
+    if (versionCode) versionCode.value = cfg?.version_code ? String(cfg.version_code) : ''
     sha256.value = cfg?.sha256 ?? ''
     size.value = cfg?.size ? String(cfg.size) : ''
     priority.value = (cfg?.priority ?? ['vps', 'gitee', 'github', 'lanzou']).join(',')
@@ -911,7 +935,10 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
           const res = await request(`${NEXIO_ADMIN_API}/update/activate`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: entry.id }),
+            body: JSON.stringify({
+              id: entry.id,
+              channel: isLegacy ? 'old' : isBeta ? 'beta' : 'stable',
+            }),
           })
           if (!res.ok) {
             setStatus(`${d['admin.saveFailed']}（${apiError(res)}）`, true)
@@ -937,7 +964,10 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
           const res = await request(`${NEXIO_ADMIN_API}/update/history/delete`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: entry.id }),
+            body: JSON.stringify({
+              id: entry.id,
+              channel: isLegacy ? 'old' : isBeta ? 'beta' : 'stable',
+            }),
           })
           if (!res.ok) {
             setStatus(`${d['admin.saveFailed']}（${apiError(res)}）`, true)
@@ -995,6 +1025,11 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
       setStatus(d['admin.nexioUpdateChooseFirst'], true)
       return
     }
+    const vcText = versionCodeInput?.value.trim() ?? ''
+    if (vcText && (!/^\d+$/.test(vcText) || Number(vcText) > 2147483647)) {
+      setStatus('version_code 必须是非负整数', true)
+      return
+    }
     uploading = true
     uploadBtn.setAttribute('disabled', '')
     uploadBtn.textContent = d['admin.nexioUpdateUploading']
@@ -1024,6 +1059,9 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
               base64,
               filename: file.name,
               ...(explicitTag ? { tag: explicitTag } : {}),
+              // legacy（带 old 参数）不发送 channel / version_code，完全复刻旧接口调用
+              ...(isLegacy ? {} : { channel: isBeta ? 'beta' : 'stable' }),
+              ...(!isLegacy && vcText ? { version_code: Number(vcText) } : {}),
             }),
           })
           if (!res.ok) {
@@ -1042,6 +1080,7 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
           }
           fileInput.value = ''
           uploadTag.value = ''
+          if (versionCodeInput) versionCodeInput.value = ''
           renderHistory()
           setStatus(`${d['admin.nexioUpdateUploaded']}（${data.active?.tag ?? ''}）`)
         } catch (error) {
@@ -1062,11 +1101,13 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
+          ...(isLegacy ? {} : { channel: isBeta ? 'beta' : 'stable' }),
           tag: tag.value.trim(),
           name: name.value.trim(),
           notes: notes.value.trim(),
-          force: force.checked,
-          prerelease: prerelease.checked,
+          force: isBeta ? false : force.checked,
+          prerelease: isBeta ? true : prerelease.checked,
+          ...(versionCode && versionCode.value.trim() ? { version_code: Number(versionCode.value.trim()) } : {}),
           sha256: sha256.value.trim(),
           size: size.value.trim() ? Number(size.value.trim()) : 0,
           urls: {
@@ -1095,7 +1136,12 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
 
   clear.addEventListener('click', () => {
     void (async () => {
-      const res = await request(`${NEXIO_ADMIN_API}/update`, { method: 'DELETE' })
+      const delUrl = isLegacy
+        ? `${NEXIO_ADMIN_API}/update`
+        : isBeta
+          ? `${NEXIO_ADMIN_API}/update/beta`
+          : `${NEXIO_ADMIN_API}/update?channel=stable`
+      const res = await request(delUrl, { method: 'DELETE' })
       if (res.ok) {
         active = null
         fill(null)
@@ -1110,8 +1156,8 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
   const load = async (): Promise<void> => {
     historyList.replaceChildren(h('p', { class: 'admin-hint', text: d['admin.nexioUpdateHistoryLoading'] }))
     const [updRes, histRes] = await Promise.all([
-      request(`${NEXIO_ADMIN_API}/update`),
-      request(`${NEXIO_ADMIN_API}/update/history`),
+      request(`${NEXIO_ADMIN_API}/${isLegacy ? 'update' : isBeta ? 'update/beta' : 'update?channel=stable'}`),
+      request(`${NEXIO_ADMIN_API}/${isLegacy ? 'update/history' : isBeta ? 'update/beta/history' : 'update/stable/history'}`),
     ])
     let problem = ''
     if (updRes.ok) {
@@ -1136,14 +1182,43 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
   renderHistory()
   void load()
 
+  const modeTitle = isLegacy
+    ? '老接口 /Nexio-Next/api/update（Old 模式）'
+    : isBeta
+      ? 'Beta 预发布通道 /Nexio-Next/api/update/channel/beta'
+      : 'Stable 稳定通道 /Nexio-Next/api/update/channel/stable'
+  const modeHint = isLegacy
+    ? 'Old 模式（带 old 参数）：管理旧客户端读取的单一接口 /Nexio-Next/api/update。上传或切换会改变旧版本 App 收到的正式版；不会触碰上方新的 Stable / Beta 双通道槽位。'
+    : isBeta
+      ? '管理新版 App「Beta 通道」专属下发（Beta 槽位）。上传或切换只更新 Beta 通道，不影响 Stable 正式版，也不影响 Old 老接口。Beta 未配置时 /channel/beta 自动回退返回 Stable 版本。'
+      : '管理新版 App「Stable 通道」专属下发（Stable 槽位）。上传或切换只更新 Stable 通道，不影响 Beta 预发布版，也不影响 Old 老接口。'
+
+  const endpoints = [
+    h('span', { class: 'admin-endpoint-chip' }, [
+      h('b', { text: 'Stable' }), document.createTextNode(' /api/update/channel/stable'),
+    ]),
+    h('span', { class: 'admin-endpoint-chip' }, [
+      h('b', { text: 'Beta' }), document.createTextNode(' /api/update/channel/beta'),
+    ]),
+    h('span', { class: 'admin-endpoint-chip' + (isLegacy ? ' is-highlight' : '') }, [
+      h('b', { text: 'Old' }), document.createTextNode(' /api/update'),
+    ]),
+  ]
+
   return h('section', { class: 'admin-block admin-update-block' }, [
-    h('h2', { class: 'admin-block__title', text: d['admin.nexioUpdateTitle'] }),
-    h('p', { class: 'admin-hint', text: d['admin.nexioUpdateHint'] }),
+    h('h2', { class: 'admin-block__title', text: modeTitle }),
+    h('p', { class: 'admin-hint', text: modeHint }),
+    h('div', { class: 'admin-update-endpoints' }, endpoints),
     h('div', { class: 'admin-block admin-update-upload', style: 'margin-top:1rem;padding:.9rem' }, [
       h('h3', { class: 'admin-stats-sub', text: d['admin.nexioUpdateUploadTitle'] }),
       h('p', { class: 'admin-hint', text: d['admin.nexioUpdateUploadHint'] }),
       h('div', { class: 'admin-grid admin-grid--tight', style: 'margin-top:.75rem' }, [
-        field(d['admin.nexioUpdateTagOptional'], uploadTag),
+        ...(versionCodeInput
+          ? [h('div', { class: 'admin-grid', style: 'grid-template-columns:1fr 1fr;gap:.75rem' }, [
+              field(d['admin.nexioUpdateTagOptional'], uploadTag),
+              field('version_code（选填，如 ' + (isBeta ? '261' : '259') + '）', versionCodeInput),
+            ])]
+          : [field(d['admin.nexioUpdateTagOptional'], uploadTag)]),
         h('p', { class: 'admin-hint', text: d['admin.nexioUpdateTagAutoHint'] }),
       ]),
       h('div', { class: 'admin-actions', style: 'margin-top:.8rem' }, [fileInput, uploadBtn]),
@@ -1160,6 +1235,7 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
       h('div', { class: 'admin-grid' }, [
         field(d['admin.nexioUpdateTag'], tag),
         field(d['admin.nexioUpdateName'], name),
+        ...(versionCode ? [field('version_code（安卓版本号整数）', versionCode)] : []),
         field(d['admin.nexioUpdatePriority'], priority),
         field(d['admin.nexioUpdateSha256'], sha256),
         field(d['admin.nexioUpdateSize'], size),
@@ -1181,8 +1257,11 @@ function updateCard(d: ReturnType<typeof dict>): HTMLElement {
   ])
 }
 
-export function renderUpdatePanel(d: ReturnType<typeof dict>): HTMLElement {
-  return h('div', { class: 'admin-nexio-wrap' }, [updateCard(d)])
+export function renderUpdatePanel(d: ReturnType<typeof dict>, options?: { old?: boolean; channel?: 'stable' | 'beta' }): HTMLElement {
+  const old = Boolean(options?.old)
+  const channel = options?.channel ?? 'stable'
+  const mode: UpdateMode = old ? 'legacy' : channel === 'beta' ? 'dual-beta' : 'dual-stable'
+  return h('div', { class: 'admin-nexio-wrap' }, [updateCard(d, mode)])
 }
 
 export { ADMIN_API_BASE }

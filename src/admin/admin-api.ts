@@ -484,6 +484,7 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     route === 'nexio/update/upload-apk' ||
     route === 'nexio/update/beta' ||
     route === 'nexio/update/beta/history' ||
+    route === 'nexio/update/stable/history' ||
     route === 'nexio/update/activate' ||
     route === 'nexio/update/history' ||
     route === 'nexio/update/history/delete' ||
@@ -502,6 +503,7 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
         'nexio/update/upload-apk',
         'nexio/update/beta',
         'nexio/update/beta/history',
+        'nexio/update/stable/history',
         'nexio/update/activate',
         'nexio/update/history',
         'nexio/update/history/delete',
@@ -521,8 +523,8 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
           ? ['GET', 'POST', 'DELETE']
         : route === 'nexio/update/history'
           ? ['GET']
-        : route === 'nexio/update/beta' || route === 'nexio/update/beta/history'
-          ? ['GET']
+        : route === 'nexio/update/beta' || route === 'nexio/update/beta/history' || route === 'nexio/update/stable/history'
+          ? route === 'nexio/update/beta' ? ['GET', 'POST', 'DELETE'] : ['GET']
         : route === 'nexio/feedback'
           ? ['GET', 'POST', 'DELETE']
           : ['POST']

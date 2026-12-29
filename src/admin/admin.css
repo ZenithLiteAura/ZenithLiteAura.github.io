@@ -471,7 +471,18 @@
 .admin-update-history__link{ color: var(--text-2); text-decoration: underline; text-underline-offset: 2px }
 .admin-update-history__link:hover{ color: var(--primary) }
 .admin-update-history__actions{ display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; flex: none }
-.admin-update-history__actions .admin-btn{ height: 34px !important }
+.admin-update-history__actions .admin-btn{ height: 34px !important; white-space: nowrap; flex: none }
+.admin-update-mode-tabs{ display:inline-flex; align-items:center; gap:3px; padding:3px; border:1px solid var(--line); border-radius:6px; background:var(--press) }
+.admin-update-mode-tab{ appearance:none; border:none; background:transparent; color:var(--text-2); font-size:.82rem; font-weight:500; line-height:1.2; padding:.5rem .8rem; border-radius:4px; cursor:pointer; white-space:nowrap; transition:background .15s ease, color .15s ease }
+.admin-update-mode-tab:hover{ color:var(--text) }
+.admin-update-mode-tab.is-active{ background:var(--card); color:var(--primary); box-shadow:0 0 0 1px color-mix(in srgb, var(--primary) 30%, var(--line)) }
+.admin-update-mode-tab:focus-visible{ outline:2px solid var(--primary); outline-offset:1px }
+.admin-update-endpoints{ display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.65rem }
+.admin-endpoint-chip{ display:inline-flex; align-items:center; gap:.4rem; padding:.3rem .6rem; border:1px solid var(--line); border-radius:4px; background:var(--card); font-family:var(--font-mono); font-size:.72rem; color:var(--text-2) }
+.admin-endpoint-chip b{ color:var(--text) }
+.admin-endpoint-chip.is-highlight{ border-color:color-mix(in srgb, var(--primary) 45%, var(--line)); color:var(--primary) }
+.admin-endpoint-chip.is-highlight b{ color:var(--primary) }
+@media (prefers-reduced-motion: reduce){ .admin-update-mode-tab{ transition:none } }
 .admin-update-manual{
   margin-top: 1rem; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: 4px;
 }
