@@ -30,6 +30,10 @@
 | 管理端：删除反馈 | `POST` | `/admin/api/nexio/feedback/delete` |
 | 管理端：匿名统计汇总（只读） | `GET` | `/admin/api/nexio/stats` |
 | 管理端：公告读取/保存/清除 | `GET` / `POST` / `DELETE` | `/admin/api/nexio/notice` |
+| 版本分发（老接口，仅 Stable） | `GET` | `/Nexio-Next/api/update` |
+| 版本分发双通道：Stable / Beta | `GET` | `/Nexio-Next/api/update/channel/stable`、`/Nexio-Next/api/update/channel/beta` |
+| 管理端：上传 APK（支持 channel / version_code） | `POST` | `/admin/api/nexio/update/upload-apk` |
+| 管理端：查看 Beta 当前配置 / Beta 历史 | `GET` | `/admin/api/nexio/update/beta`、`/admin/api/nexio/update/beta/history` |
 | 管理端：查看收到的文本 | `GET` | `/admin/api/nexio/texts?limit=50` |
 | 管理端：会话检查 | `GET` | `/admin/api/nexio/session` |
 

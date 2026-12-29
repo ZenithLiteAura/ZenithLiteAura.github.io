@@ -40,6 +40,8 @@ const NOTICE_CONTENT_MAX = 4000
 const NOTICE_LEVELS = new Set(['info', 'warning', 'critical'])
 const UPDATE_KEY = 'nexio-next:update'
 const UPDATE_HISTORY_KEY = 'nexio-next:update-history'
+const UPDATE_BETA_KEY = 'nexio-next:update:beta'
+const UPDATE_HISTORY_BETA_KEY = 'nexio-next:update:history:beta'
 const UPDATE_HISTORY_MAX = 10
 const UPDATE_NOTES_MAX = 4000
 const UPDATE_CHANNELS = ['vps', 'gitee', 'github', 'lanzou'] as const
@@ -689,6 +691,8 @@ interface UpdateConfig {
   notes: string
   force: boolean
   prerelease: boolean
+  /** 安卓 versionCode；老配置可能缺失或为 0 */
+  version_code?: number
   sha256: string
   size: number
   urls: {
@@ -699,6 +703,25 @@ interface UpdateConfig {
   }
   priority: string[]
   updated_at: string
+}
+
+/** 解析 version_code：显式传入且为合法非负整数时优先；未传时从 tag 尝试推常见 Android 版本号（推断不出则 0）。 */
+function resolveVersionCode(raw: unknown, _tag: string, prev?: number): number {
+  if (raw !== undefined && raw !== null && raw !== '') {
+    const n = Number(raw)
+    return Number.isFinite(n) && Number.isInteger(n) && n >= 0 ? n : -1
+  }
+  if (prev !== undefined && Number.isInteger(prev) && prev >= 0) return prev
+  return 0
+}
+
+/** 返回公开 manifest 时补齐 version_code（老配置没存则尝试推断），不修改原对象。 */
+function withVersionCode(cfg: UpdateConfig, fallback = 0): UpdateConfig {
+  const vc = Number(cfg.version_code)
+  return {
+    ...cfg,
+    version_code: Number.isInteger(vc) && vc >= 0 && vc > 0 ? vc : fallback,
+  }
 }
 
 /** 规范化 tag：非空字符串、≤32 字、自动补 v 前缀。返回 null 表示非法。 */
@@ -741,6 +764,8 @@ function parseUpdateConfig(raw: Record<string, unknown>, prev?: UpdateConfig | n
 
   const force = raw.force === undefined ? (prev?.force ?? false) : raw.force === true || raw.force === 1 || raw.force === 'true'
   const prerelease = raw.prerelease === undefined ? (prev?.prerelease ?? false) : raw.prerelease === true || raw.prerelease === 1 || raw.prerelease === 'true'
+  const versionCode = resolveVersionCode(raw.version_code, tag, prev?.version_code)
+  if (versionCode < 0) return 'version_code 必须是非负整数'
 
   const sha256 = (typeof raw.sha256 === 'string' ? raw.sha256 : '').trim().toLowerCase()
   if (sha256 && !/^[0-9a-f]{64}$/.test(sha256)) return 'sha256 必须是 64 位十六进制字符串'
@@ -767,6 +792,7 @@ function parseUpdateConfig(raw: Record<string, unknown>, prev?: UpdateConfig | n
     notes,
     force,
     prerelease,
+    version_code: versionCode,
     sha256,
     size,
     urls,
@@ -775,10 +801,10 @@ function parseUpdateConfig(raw: Record<string, unknown>, prev?: UpdateConfig | n
   }
 }
 
-async function readStoredUpdate(env: Env): Promise<UpdateConfig | null> {
+async function readStoredUpdate(env: Env, key = UPDATE_KEY): Promise<UpdateConfig | null> {
   const kv = env.ADMIN_KV
   if (!kv) return null
-  const raw = await kv.get(UPDATE_KEY)
+  const raw = await kv.get(key)
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as UpdateConfig
@@ -792,7 +818,18 @@ async function getPublicUpdate(env: Env): Promise<Response> {
   const cfg = await readStoredUpdate(env)
   // 未配置时返回 tag 空串，客户端按约定回退 Gitee / GitHub Releases 检查更新
   if (!cfg) return json({ tag: '' })
-  return json(cfg)
+  return json(withVersionCode(cfg))
+}
+
+/** 新双通道公开接口：/api/update/channel/stable 与 /api/update/channel/beta（Beta 为空时回退 Stable）。 */
+async function getPublicChannelUpdate(env: Env, channel: 'stable' | 'beta'): Promise<Response> {
+  if (channel === 'beta') {
+    const beta = await readStoredUpdate(env, UPDATE_BETA_KEY)
+    if (beta) return json(withVersionCode(beta))
+  }
+  const stable = await readStoredUpdate(env, UPDATE_KEY)
+  if (!stable) return json({ tag: '' })
+  return json(withVersionCode(stable))
 }
 
 const PUBLIC_UPDATE_HISTORY_CORS: Record<string, string> = {
@@ -857,10 +894,12 @@ interface UpdateHistoryEntry {
   config: UpdateConfig
 }
 
-async function readUpdateHistory(env: Env): Promise<UpdateHistoryEntry[]> {
+type UpdateChannelKind = 'stable' | 'beta'
+
+async function readUpdateHistory(env: Env, key = UPDATE_HISTORY_KEY): Promise<UpdateHistoryEntry[]> {
   const kv = env.ADMIN_KV
   if (!kv) return []
-  const raw = await kv.get(UPDATE_HISTORY_KEY)
+  const raw = await kv.get(key)
   if (!raw) return []
   try {
     const arr = JSON.parse(raw) as UpdateHistoryEntry[]
@@ -884,15 +923,21 @@ function historyRelPath(entry: UpdateHistoryEntry): string {
 }
 
 /** 保留最新 UPDATE_HISTORY_MAX 条历史，把超出部分的 VPS 磁盘文件一并清理。 */
-async function pruneUpdateHistory(env: Env, entries: UpdateHistoryEntry[]): Promise<UpdateHistoryEntry[]> {
+async function pruneUpdateHistory(
+  env: Env,
+  entries: UpdateHistoryEntry[],
+  historyKey = UPDATE_HISTORY_KEY,
+): Promise<UpdateHistoryEntry[]> {
   const kept = entries.slice(0, UPDATE_HISTORY_MAX)
   const evicted = entries.slice(UPDATE_HISTORY_MAX)
+  // 跨通道共享磁盘清理保护：同时被另一通道历史引用的文件绝不删
+  const otherHistory = await readUpdateHistory(env, historyKey === UPDATE_HISTORY_KEY ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY)
   if (evicted.length > 0 && typeof process !== 'undefined' && process.versions?.node) {
     try {
       const fs = await import('node:fs/promises')
       const dir = (process.env?.APK_DIR) || '/srv/zenithliteaura/apk'
-      // 仍被保留条目引用的相对路径绝不删
-      const keepPaths = new Set(kept.map(historyRelPath))
+      // 仍被保留条目或另一通道历史引用的相对路径绝不删
+      const keepPaths = new Set([...kept, ...otherHistory].map(historyRelPath))
       for (const old of evicted) {
         const rel = historyRelPath(old)
         if (!rel || rel.includes('..') || keepPaths.has(rel)) continue
@@ -910,7 +955,7 @@ async function pruneUpdateHistory(env: Env, entries: UpdateHistoryEntry[]): Prom
       /* 非 Node 环境跳过磁盘清理 */
     }
   }
-  await env.ADMIN_KV?.put(UPDATE_HISTORY_KEY, JSON.stringify(kept))
+  await env.ADMIN_KV?.put(historyKey, JSON.stringify(kept))
   return kept
 }
 
@@ -956,6 +1001,22 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
   }
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
 
+  // channel 可选，缺省 stable（老客户端/老调用行为完全不变）；支持 query ?channel=beta 或 JSON 字段 channel
+  const urlChannel = new URL(request.url).searchParams.get('channel')
+  const rawChannel = (typeof raw.channel === 'string' ? raw.channel : urlChannel ?? 'stable').trim().toLowerCase()
+  if (rawChannel !== 'stable' && rawChannel !== 'beta') {
+    return errorResponse(400, 'channel 只能是 stable 或 beta')
+  }
+  const channel: UpdateChannelKind = rawChannel
+  let versionCode = 0
+  if (raw.version_code !== undefined && raw.version_code !== null && raw.version_code !== '') {
+    const vc = Number(raw.version_code)
+    if (!Number.isFinite(vc) || !Number.isInteger(vc) || vc < 0) {
+      return errorResponse(400, 'version_code 必须是非负整数')
+    }
+    versionCode = vc
+  }
+
   const b64 = typeof raw.base64 === 'string' ? raw.base64 : ''
   if (!b64 || !/^[A-Za-z0-9+/=\r\n]+$/.test(b64)) return errorResponse(400, '缺少有效的 base64 文件内容')
 
@@ -1000,8 +1061,9 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
     tag,
     name: `Nexio Next ${tag}`,
     notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, UPDATE_NOTES_MAX) : '',
-    force: raw.force === true,
-    prerelease: false,
+    force: channel === 'beta' ? false : raw.force === true,
+    prerelease: channel === 'beta',
+    version_code: versionCode,
     sha256: digest,
     size: bytes.byteLength,
     urls: { vps: url, gitee: '', github: '', lanzou: '' },
@@ -1019,19 +1081,22 @@ async function adminUploadApk(request: Request, env: Env): Promise<Response> {
     config: cfg,
   }
 
-  const history = await readUpdateHistory(env)
-  const nextHistory = await pruneUpdateHistory(env, [entry, ...history])
-  await kv.put(UPDATE_KEY, JSON.stringify(cfg))
+  const cfgKey = channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY
+  const historyKey = channel === 'beta' ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY
+  const history = await readUpdateHistory(env, historyKey)
+  const nextHistory = await pruneUpdateHistory(env, [entry, ...history], historyKey)
+  await kv.put(cfgKey, JSON.stringify(cfg))
 
   return json({
     ok: true,
+    channel,
     active: cfg,
     item: entry,
     history: nextHistory,
   })
 }
 
-/** 切换当前下发版本到历史记录中的某一条。 */
+/** 切换当前下发版本到历史记录中的某一条（beta 历史写 Beta 槽位，stable 历史写 Stable 槽位，互不污染）。 */
 async function adminActivateUpdate(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
@@ -1039,17 +1104,38 @@ async function adminActivateUpdate(request: Request, env: Env): Promise<Response
   if (raw instanceof Response) return raw
   if (!isObject(raw) || typeof raw.id !== 'string') return errorResponse(400, '缺少 id')
 
-  const history = await readUpdateHistory(env)
+  const requestedChannel = typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : ''
+  let channel: UpdateChannelKind | null =
+    requestedChannel === 'beta' ? 'beta' : requestedChannel === 'stable' ? 'stable' : null
+  if (!channel) {
+    const inStable = (await readUpdateHistory(env, UPDATE_HISTORY_KEY)).some((x) => x.id === raw.id)
+    if (inStable) {
+      channel = 'stable'
+    } else {
+      const inBeta = (await readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY)).some((x) => x.id === raw.id)
+      if (inBeta) channel = 'beta'
+    }
+  }
+  if (!channel) return errorResponse(404, '历史记录不存在或已超出 10 条被清理')
+
+  const historyKey = channel === 'beta' ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY
+  const history = await readUpdateHistory(env, historyKey)
   const found = history.find((x) => x.id === raw.id)
   if (!found) return errorResponse(404, '历史记录不存在或已超出 10 条被清理')
 
-  const cfg = { ...found.config, updated_at: new Date().toISOString() }
-  await kv.put(UPDATE_KEY, JSON.stringify(cfg))
+  const cfg: UpdateConfig = {
+    ...found.config,
+    prerelease: channel === 'beta' ? true : false,
+    ...(channel === 'beta' ? { force: false } : {}),
+    version_code: Number(found.config.version_code) > 0 ? Number(found.config.version_code) : 0,
+    updated_at: new Date().toISOString(),
+  }
+  await kv.put(channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY, JSON.stringify(cfg))
   // 历史始终按上传时间倒序；切换只改变当前下发版本，不打乱「最近 10 条」的淘汰顺序
-  return json({ ok: true, active: cfg, history })
+  return json({ ok: true, channel, active: cfg, history })
 }
 
-/** 删除指定历史 APK 记录（若它是当前正在下发的版本，则连带清除当前配置）。 */
+/** 删除指定历史 APK 记录（只清理对应通道的配置；若它是另一通道 active 引用的文件，绝不删文件）。 */
 async function adminDeleteUpdateHistoryItem(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
@@ -1057,25 +1143,40 @@ async function adminDeleteUpdateHistoryItem(request: Request, env: Env): Promise
   if (raw instanceof Response) return raw
   if (!isObject(raw) || typeof raw.id !== 'string') return errorResponse(400, '缺少 id')
 
-  const history = await readUpdateHistory(env)
+  const requestedChannel = typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : ''
+  let channel: UpdateChannelKind | null =
+    requestedChannel === 'beta' ? 'beta' : requestedChannel === 'stable' ? 'stable' : null
+  if (!channel) {
+    if ((await readUpdateHistory(env, UPDATE_HISTORY_KEY)).some((x) => x.id === raw.id)) channel = 'stable'
+    else if ((await readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY)).some((x) => x.id === raw.id)) channel = 'beta'
+  }
+  if (!channel) return errorResponse(404, '记录不存在')
+
+  const historyKey = channel === 'beta' ? UPDATE_HISTORY_BETA_KEY : UPDATE_HISTORY_KEY
+  const history = await readUpdateHistory(env, historyKey)
   const target = history.find((x) => x.id === raw.id)
   if (!target) return errorResponse(404, '记录不存在')
 
   const next = history.filter((x) => x.id !== target.id)
-  await kv.put(UPDATE_HISTORY_KEY, JSON.stringify(next))
+  await kv.put(historyKey, JSON.stringify(next))
 
-  const current = await readStoredUpdate(env)
+  const current = await readStoredUpdate(env, channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY)
   let clearedActive = false
   if (current && current.urls.vps === target.url) {
-    await kv.delete(UPDATE_KEY)
+    await kv.delete(channel === 'beta' ? UPDATE_BETA_KEY : UPDATE_KEY)
     clearedActive = true
   }
 
-  // 如果没有其它历史条目引用同一个文件，删除 VPS 磁盘文件
+  // 只有没有任何历史（两个通道都算）引用时才删除磁盘文件；active 槽位若仍指向同一文件也不删
   if (typeof process !== 'undefined' && process.versions?.node) {
     try {
       const rel = historyRelPath(target)
-      const stillUsed = next.some((x) => historyRelPath(x) === rel)
+      const otherHistory = await readUpdateHistory(env, channel === 'beta' ? UPDATE_HISTORY_KEY : UPDATE_HISTORY_BETA_KEY)
+      const otherActive = await readStoredUpdate(env, channel === 'beta' ? UPDATE_KEY : UPDATE_BETA_KEY)
+      const stillUsed =
+        next.some((x) => historyRelPath(x) === rel) ||
+        otherHistory.some((x) => historyRelPath(x) === rel) ||
+        Boolean(otherActive && historyRelPath({ url: otherActive.urls.vps } as UpdateHistoryEntry) === rel)
       if (rel && !rel.includes('..') && !stillUsed) {
         const fs = await import('node:fs/promises')
         const dir = process.env?.APK_DIR || '/srv/zenithliteaura/apk'
@@ -1778,6 +1879,15 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return adminUploadApk(request, env)
   }
+  if (subroute === 'update/beta') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    const cfg = await readStoredUpdate(env, UPDATE_BETA_KEY)
+    return json({ update: cfg ? withVersionCode(cfg) : null })
+  }
+  if (subroute === 'update/beta/history') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    return json({ history: await readUpdateHistory(env, UPDATE_HISTORY_BETA_KEY) })
+  }
   if (subroute === 'update/activate') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return adminActivateUpdate(request, env)
@@ -1864,6 +1974,10 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   if (route === '/update') {
     if (method === 'GET') return getPublicUpdate(env)
     return errorResponse(405, '方法不允许')
+  }
+  if (route === '/update/channel/stable' || route === '/update/channel/beta') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    return getPublicChannelUpdate(env, route.endsWith('/beta') ? 'beta' : 'stable')
   }
   if (route === '/update/history') {
     if (method !== 'GET') {
