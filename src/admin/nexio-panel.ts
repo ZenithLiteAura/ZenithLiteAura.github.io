@@ -810,14 +810,10 @@ function formatShanghaiTime(iso: string, fallbackDate: string): string {
   return fallbackDate || '-'
 }
 
-/** 版本分发模式：
- * - dual-stable / dual-beta（默认）：管新的双通道（写对应 Stable / Beta 槽位，带 channel、带 version_code）；
- * - legacy：加 `old` 参数后的「Old（老接口）」模式，行为与加参数前完全一样（不带 channel、写老 Stable UPDATE_KEY，供旧 API 使用）。
- */
-type UpdateMode = 'dual-stable' | 'dual-beta' | 'legacy'
+/** 版本分发模式：Stable（默认，同时覆盖老接口 /api/update）或 Beta 预发布。 */
+type UpdateMode = 'dual-stable' | 'dual-beta'
 
 function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
-  const isLegacy = mode === 'legacy'
   const isBeta = mode === 'dual-beta'
   // 主流程：选择 APK → 一键上传并自动成为当前下发版本
   const uploadTag = h('input', {
@@ -1055,7 +1051,6 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
               base64,
               filename: file.name,
               ...(explicitTag ? { tag: explicitTag } : {}),
-              // legacy（带 old 参数）不发送 channel / version_code，完全复刻旧接口调用
               channel: isBeta ? 'beta' : 'stable',
               ...(vcText ? { version_code: Number(vcText) } : {}),
             }),
@@ -1174,16 +1169,12 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
   renderHistory()
   void load()
 
-  const modeTitle = isLegacy
-    ? '老接口 /Nexio-Next/api/update（Old 模式）'
-    : isBeta
+  const modeTitle = isBeta
       ? 'Beta 预发布通道 /Nexio-Next/api/update/channel/beta'
       : 'Stable 稳定通道 /Nexio-Next/api/update/channel/stable'
-  const modeHint = isLegacy
-    ? 'Old 老接口 /Nexio-Next/api/update 与新 Stable /api/update/channel/stable 现已共用同一份 Stable 存储。本页上传/切换等同于修改 Stable 正式版，两个接口会同时更新为一致内容。'
-    : isBeta
-      ? '管理新版 App「Beta 通道」专属下发（Beta 槽位）。上传或切换只更新 Beta 通道，不影响 Stable 正式版，也不影响 Old 老接口。Beta 未配置时 /channel/beta 自动回退返回 Stable 版本。'
-      : '管理新版 App「Stable 通道」专属下发（Stable 槽位）。上传或切换会同时更新 Stable 接口与老接口 /Nexio-Next/api/update（两者同源一致），不影响 Beta 预发布版。'
+  const modeHint = isBeta
+      ? '管理新版 App「Beta 通道」专属下发（Beta 槽位）。上传或切换只更新 Beta 通道，不影响 Stable 正式版（/api/update 与 /channel/stable）。Beta 未配置时 /channel/beta 自动回退返回 Stable 版本。'
+      : '管理 Stable 正式版下发。上传或切换会同时更新新 Stable 接口与老接口 /Nexio-Next/api/update（两者完全同源一致），不影响 Beta 预发布版。'
 
   const endpoints = [
     h('span', { class: 'admin-endpoint-chip' }, [
@@ -1192,7 +1183,7 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
     h('span', { class: 'admin-endpoint-chip' }, [
       h('b', { text: 'Beta' }), document.createTextNode(' /api/update/channel/beta'),
     ]),
-    h('span', { class: 'admin-endpoint-chip' + (isLegacy ? ' is-highlight' : '') }, [
+    h('span', { class: 'admin-endpoint-chip' }, [
       h('b', { text: 'Old' }), document.createTextNode(' /api/update'),
     ]),
   ]
@@ -1205,12 +1196,10 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
       h('h3', { class: 'admin-stats-sub', text: d['admin.nexioUpdateUploadTitle'] }),
       h('p', { class: 'admin-hint', text: d['admin.nexioUpdateUploadHint'] }),
       h('div', { class: 'admin-grid admin-grid--tight', style: 'margin-top:.75rem' }, [
-        ...(versionCodeInput
-          ? [h('div', { class: 'admin-grid', style: 'grid-template-columns:1fr 1fr;gap:.75rem' }, [
-              field(d['admin.nexioUpdateTagOptional'], uploadTag),
-              field('version_code（选填，如 ' + (isBeta ? '261' : '259') + '）', versionCodeInput),
-            ])]
-          : [field(d['admin.nexioUpdateTagOptional'], uploadTag)]),
+        h('div', { class: 'admin-grid', style: 'grid-template-columns:1fr 1fr;gap:.75rem' }, [
+          field(d['admin.nexioUpdateTagOptional'], uploadTag),
+          field('version_code（选填，如 ' + (isBeta ? '261' : '266') + '）', versionCodeInput),
+        ]),
         h('p', { class: 'admin-hint', text: d['admin.nexioUpdateTagAutoHint'] }),
       ]),
       h('div', { class: 'admin-actions', style: 'margin-top:.8rem' }, [fileInput, uploadBtn]),
@@ -1249,10 +1238,9 @@ function updateCard(d: ReturnType<typeof dict>, mode: UpdateMode): HTMLElement {
   ])
 }
 
-export function renderUpdatePanel(d: ReturnType<typeof dict>, options?: { old?: boolean; channel?: 'stable' | 'beta' }): HTMLElement {
-  const old = Boolean(options?.old)
+export function renderUpdatePanel(d: ReturnType<typeof dict>, options?: { channel?: 'stable' | 'beta' }): HTMLElement {
   const channel = options?.channel ?? 'stable'
-  const mode: UpdateMode = old ? 'legacy' : channel === 'beta' ? 'dual-beta' : 'dual-stable'
+  const mode: UpdateMode = channel === 'beta' ? 'dual-beta' : 'dual-stable'
   return h('div', { class: 'admin-nexio-wrap' }, [updateCard(d, mode)])
 }
 

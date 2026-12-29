@@ -66,7 +66,7 @@ function setView(next: AdminView): void {
   try {
     const url = next === 'home'
       ? location.pathname
-      : location.pathname + (next === 'nexio-update' ? updateHashFor({ old: false, channel: 'stable' }) : '#' + next)
+: location.pathname + (next === 'nexio-update' ? updateHashFor('stable') : '#' + next)
     if (location.hash !== (next === 'home' ? '' : '#' + next)) history.pushState({ view: next }, '', url)
   } catch { /* ignore */ }
   render()
@@ -91,39 +91,21 @@ function navLink(d: ReturnType<typeof dict>, label: string, target: AdminView, d
   return card
 }
 
-/** 版本分发路由参数：默认新双通道 Stable（#nexio-update）；#nexio-update?channel=beta 切 Beta；
- *  带 `old` 参数（如 #nexio-update?old 或 ?old=1）时管理 Old 老接口 /Nexio-Next/api/update。 */
+/** 版本分发路由参数：默认 Stable（#nexio-update）；#nexio-update?channel=beta 切 Beta。
+ *  旧 `?old` 参数已废弃（老接口与 Stable 同源），统一归一为 Stable 视图。 */
 interface UpdateRouteParams {
-  old: boolean
   channel: 'stable' | 'beta'
 }
 
 function parseUpdateRoute(): UpdateRouteParams {
   const raw = location.hash.replace(/^#/, '')
   const qIdx = raw.indexOf('?')
-  const base = qIdx >= 0 ? raw.slice(0, qIdx) : raw
   const params = new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : '')
-  // 也兼容 URL search 上的 ?old=1 与 ?channel=beta（例如 /admin/?old=1#nexio-update）
-  const searchParams = new URLSearchParams(location.search)
-  for (const [k, v] of searchParams.entries()) {
-    if (!params.has(k)) params.set(k, v)
-  }
-  if (searchParams.has('old')) params.set('old', searchParams.get('old') ?? '1')
-  // 兼容 #nexio-update-old / #nexio-update-old-beta 简写
-  if (base === 'nexio-update-old') {
-    return { old: true, channel: params.get('channel') === 'beta' ? 'beta' : 'stable' }
-  }
-  const hasOld = params.has('old') && params.get('old') !== '0' && params.get('old') !== 'false'
-  const ch = params.get('channel') === 'beta' ? 'beta' : 'stable'
-  return { old: hasOld, channel: ch }
+  return { channel: params.get('channel') === 'beta' ? 'beta' : 'stable' }
 }
 
-function updateHashFor(opts: { old: boolean; channel: 'stable' | 'beta' }): string {
-  const params = new URLSearchParams()
-  if (opts.old) params.set('old', '1')
-  if (!opts.old && opts.channel === 'beta') params.set('channel', 'beta')
-  const qs = params.toString()
-  return qs ? `#nexio-update?${qs}` : '#nexio-update'
+function updateHashFor(channel: 'stable' | 'beta'): string {
+  return channel === 'beta' ? '#nexio-update?channel=beta' : '#nexio-update'
 }
 
 function adminTopbar(d: ReturnType<typeof dict>, title: string, showBack: boolean): HTMLElement {
@@ -140,12 +122,11 @@ function adminTopbar(d: ReturnType<typeof dict>, title: string, showBack: boolea
   const right: HTMLElement[] = []
   if (view === 'nexio-update') {
     const route = parseUpdateRoute()
-    // 左侧三档分段：Stable / Beta（新的双通道，默认） + Old（带 old 参数，改老接口）
+    // Stable / Beta 双通道切换（老接口与 Stable 同源，不再单独提供 Old 按钮）
     const tabs = h('div', { class: 'admin-update-mode-tabs', role: 'group', 'aria-label': '版本分发通道切换' })
     const options: Array<{ label: string; active: boolean; next: UpdateRouteParams; title: string }> = [
-      { label: 'Stable 新版', active: !route.old && route.channel === 'stable', next: { old: false, channel: 'stable' }, title: '新版双通道 Stable（/api/update/channel/stable）' },
-      { label: 'Beta 新版', active: !route.old && route.channel === 'beta', next: { old: false, channel: 'beta' }, title: '新版双通道 Beta（/api/update/channel/beta）' },
-      { label: 'Old 老接口（同源）', active: route.old, next: { old: true, channel: 'stable' }, title: 'Old 老接口 /api/update（与 Stable 共用同一份存储）' },
+      { label: 'Stable', active: route.channel === 'stable', next: { channel: 'stable' }, title: 'Stable 正式版（同时更新 /api/update 与 /channel/stable）' },
+      { label: 'Beta 预发布', active: route.channel === 'beta', next: { channel: 'beta' }, title: 'Beta 预发布版（/api/update/channel/beta）' },
     ]
     for (const opt of options) {
       const btn = h('button', {
@@ -156,7 +137,7 @@ function adminTopbar(d: ReturnType<typeof dict>, title: string, showBack: boolea
         text: opt.label,
       })
       btn.addEventListener('click', () => {
-        const nextHash = updateHashFor(opt.next)
+        const nextHash = updateHashFor(opt.next.channel)
         try { history.pushState({ view: 'nexio-update' }, '', location.pathname + nextHash) } catch { location.hash = nextHash }
         render()
       })
@@ -245,7 +226,7 @@ function panelShell(): HTMLElement {
     body = renderNoticePanel(d)
   } else {
     const route = parseUpdateRoute()
-    body = renderUpdatePanel(d, { old: route.old, channel: route.channel })
+    body = renderUpdatePanel(d, { channel: route.channel })
   }
 
   return h('main', { class: 'admin-shell admin-shell--panel' }, [
@@ -342,7 +323,6 @@ function viewFromHash(): AdminView {
   const raw = location.hash.replace(/^#/, '')
   const h = raw.split('?')[0]
   if (h === 'nexio') return 'nexio-feedback'
-  if (h === 'nexio-update-old') return 'nexio-update'
   if (h === 'links' || h === 'nexio-feedback' || h === 'nexio-texts' || h === 'nexio-stats' || h === 'nexio-notice' || h === 'nexio-update') {
     return h as AdminView
   }
