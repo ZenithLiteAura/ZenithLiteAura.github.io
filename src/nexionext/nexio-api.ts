@@ -820,17 +820,28 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
 
   try {
     await fs.mkdir(outDir, { recursive: true, mode: 0o750 })
-    const { createWriteStream, createReadStream } = await import('node:fs')
-    const { pipeline } = await import('node:stream/promises')
-    // 逐个分片流式追加，不把整个文件读进内存
-    const outStream = createWriteStream(outPath, { flags: 'w', mode: 0o640 })
-    for (let i = 0; i < totalParts; i++) {
-      const p = `${dir}/${String(i).padStart(5, '0')}.part`
-      await pipeline(createReadStream(p), outStream, { end: false })
+    // 用文件句柄 + 256KB 固定缓冲逐个分片顺序复制：流式不占内存，无 WriteStream 监听器堆积
+    const outHandle = await fs.open(outPath, 'w', 0o640)
+    try {
+      const buf = Buffer.allocUnsafe(256 * 1024)
+      let offset = 0
+      for (let i = 0; i < totalParts; i++) {
+        const p = `${dir}/${String(i).padStart(5, '0')}.part`
+        const inHandle = await fs.open(p, 'r')
+        try {
+          while (true) {
+            const { bytesRead } = await inHandle.read(buf, 0, buf.length, null)
+            if (bytesRead <= 0) break
+            await outHandle.write(buf, 0, bytesRead, offset)
+            offset += bytesRead
+          }
+        } finally {
+          await inHandle.close()
+        }
+      }
+    } finally {
+      await outHandle.close()
     }
-    await new Promise<void>((resolve, reject) => {
-      outStream.end((err?: unknown) => (err ? reject(err) : resolve()))
-    })
     // 删除临时分片目录
     await fs.rm(dir, { recursive: true, force: true })
   } catch (err) {
