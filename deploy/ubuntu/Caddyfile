@@ -34,6 +34,23 @@ zenithliteaura.site {
 		}
 	}
 
+	# 反馈附件上传（base64 与二进制直传）：单独放宽到 32MB，优先于下方全局 8MB 限制
+	@feedback_upload {
+		method POST
+		path /Nexio-Next/api/feedback/upload /Nexio-Next/api/feedback/upload-raw /admin/api/nexio/feedback/upload
+	}
+	handle @feedback_upload {
+		request_body {
+			max_size 32MB
+		}
+		reverse_proxy 127.0.0.1:8787 {
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
+
 	# 静态资源与 API 全部交给 Node 宿主：
 	# 它自己会区分 API 路由与 dist/ 静态文件，并负责 ETag / 304 / 长缓存头，
 	# 而且每个响应都已经带好合适的 Cache-Control（接口 no-store、/content.json 30 秒、
@@ -92,6 +109,16 @@ status.zenithliteaura.site {
 	log {
 		output stderr
 		format json
+	}
+}
+
+# DSH Remote 自建中继（Docker 容器，仅监听宿主 127.0.0.1:8080；WebSocket Upgrade 由 Caddy 默认透传）
+remote.zenithliteaura.site {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up Host {host}
+		header_up X-Forwarded-Proto {scheme}
 	}
 }
 

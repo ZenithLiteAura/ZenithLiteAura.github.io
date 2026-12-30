@@ -583,6 +583,117 @@ async function cleanupFeedbackFiles(kv: NonNullable<Env['ADMIN_KV']>, feedbackId
 }
 
 /** 公开上传单个反馈附件（支持任意文件类型，单文件 ≤20 MB）。 */
+/** 二进制直传上传：直接流式写入磁盘，边读边计数，超 20 MB 立即中止并清理半成品文件。 */
+async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const limited = await rateLimit(kv, 'feedback-upload', clientIp(request), 60, 600)
+  if (limited) return limited
+
+  const url = new URL(request.url)
+  const deviceId = asString(url.searchParams.get('device_id'), 80)
+  if (!deviceId) return errorResponse(400, 'device_id 不能为空')
+
+  const rawFilename = url.searchParams.get('filename') || 'file'
+  const filename = sanitizeFbFilename(rawFilename)
+  const displayName = rawFilename.trim().split(/[\\/]/).pop()!.slice(0, 120) || filename
+  const mime = asString(url.searchParams.get('mime'), 100) || 'application/octet-stream'
+
+  // Content-Length 预先检查：超限直接拒绝
+  const contentLength = Number(request.headers.get('content-length') || '0')
+  if (contentLength > FB_FILE_MAX_BYTES) {
+    // 先排空请求体再返回 413，避免 socket 内残留未读字节导致客户端收到 TCP RST 而拿不到 JSON
+    if (request.body) {
+      try {
+        const reader = request.body.getReader()
+        while (!(await reader.read()).done) { /* drain */ }
+      } catch { /* ignore */ }
+    }
+    return json({ ok: false, error: '单个附件不能超过 20 MB' }, 413)
+  }
+  if (!request.body) return errorResponse(400, '请求体不能为空')
+
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    return errorResponse(501, '当前运行环境不支持附件磁盘存储')
+  }
+  const fs = await import('node:fs/promises')
+  const { createWriteStream } = await import('node:fs')
+  const { Readable } = await import('node:stream')
+
+  const id = `ff_${randomToken(14)}`
+  const dir = `${fbUploadRoot()}/${id}`
+  const filePath = `${dir}/${filename}`
+  await fs.mkdir(dir, { recursive: true, mode: 0o750 })
+
+  const cleanup = async (): Promise<void> => {
+    await fs.unlink(filePath).catch(() => {})
+    await fs.rmdir(dir).catch(() => {})
+  }
+
+  return await new Promise<Response>((resolve) => {
+    let total = 0
+    let settled = false
+    const ws = createWriteStream(filePath, { mode: 0o640 })
+    let oversized = false
+    const nodeStream = Readable.fromWeb(request.body as unknown as Parameters<typeof Readable.fromWeb>[0])
+    nodeStream.on('data', (chunk: Buffer) => {
+      if (oversized) return
+      total += chunk.length
+      if (total > FB_FILE_MAX_BYTES) {
+        oversized = true
+        ws.destroy()
+        return
+      }
+      const canContinue = ws.write(chunk)
+      if (!canContinue) {
+        nodeStream.pause()
+        ws.once('drain', () => nodeStream.resume())
+      }
+    })
+    nodeStream.on('end', () => {
+      if (oversized) {
+        // 流已全部读完（不再触发 socket RST），返回干净的 413 JSON 并清理半成品文件
+        void (async () => {
+          await cleanup()
+          settled = true
+          resolve(json({ ok: false, error: '单个附件不能超过 20 MB' }, 413))
+        })()
+        return
+      }
+      ws.end(() => {
+        void (async () => {
+          if (settled) return
+          settled = true
+          const meta: FeedbackFileRecord = {
+            id,
+            device_id: deviceId,
+            filename: displayName,
+            safe_name: filename,
+            mime,
+            size: total,
+            feedback_id: '',
+            created_at: new Date().toISOString(),
+          }
+          await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+          resolve(json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200))
+        })()
+      })
+    })
+    nodeStream.on('error', (err: unknown) => {
+      if (settled) return
+      settled = true
+      ws.destroy()
+      void cleanup().then(() => resolve(json({ ok: false, error: `读取文件流失败：${err instanceof Error ? err.message : String(err)}` }, 400)))
+    })
+    ws.on('error', (err: unknown) => {
+      if (oversized || settled) return
+      settled = true
+      nodeStream.destroy()
+      void cleanup().then(() => resolve(json({ ok: false, error: `写入文件失败：${err instanceof Error ? err.message : String(err)}` }, 500)))
+    })
+  })
+}
+
 async function uploadFeedbackFile(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
@@ -2538,6 +2649,10 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   if (route === '/feedback/upload') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return uploadFeedbackFile(request, env)
+  }
+  if (route === '/feedback/upload-raw') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return uploadFeedbackFileRaw(request, env)
   }
   if (route.startsWith('/feedback/file/')) {
     if (method !== 'GET' && method !== 'HEAD') return errorResponse(405, '方法不允许')

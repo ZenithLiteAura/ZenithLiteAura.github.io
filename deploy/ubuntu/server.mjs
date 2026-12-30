@@ -59,6 +59,7 @@ const APK_BODY_LIMIT = 152 * 1024 * 1024
 const FEEDBACK_UPLOAD_PATH = '/Nexio-Next/api/feedback/upload'
 const ADMIN_FEEDBACK_UPLOAD_PATH = '/admin/api/nexio/feedback/upload'
 const FEEDBACK_UPLOAD_BODY_LIMIT = 30 * 1024 * 1024
+const FEEDBACK_RAW_UPLOAD_PATH = '/Nexio-Next/api/feedback/upload-raw'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -326,7 +327,11 @@ function buildRequest(req, pathname, search, body) {
   const host = req.headers.host || `${HOST}:${PORT}`
 
   const init = { method, headers }
-  if (method !== 'GET' && method !== 'HEAD' && body && body.length > 0) {
+  if (method !== 'GET' && method !== 'HEAD' && body && typeof body.pipe === 'function') {
+    // 流式请求体（如 upload-raw 二进制直传）：直接把 req 流转成 Web ReadableStream，不全量读进内存
+    init.body = body
+    init.duplex = 'half'
+  } else if (method !== 'GET' && method !== 'HEAD' && body && body.length > 0) {
     init.body = new Uint8Array(body)
   }
   return new Request(new URL(`${proto}://${host}${pathname}${search}`), init)
@@ -379,6 +384,15 @@ const server = createServer((req, res) => {
       }
 
       const needsBody = method !== 'GET' && method !== 'HEAD'
+      const isRawFeedbackUpload = method === 'POST' && pathname === FEEDBACK_RAW_UPLOAD_PATH
+      if (isRawFeedbackUpload) {
+        // upload-raw 走流式，直接传原始 req 给 handler（由 handler 边读边写盘并限制 20 MB），不在这里缓冲
+        const response = await route(req, res, pathname, url.search, req)
+        if (response) {
+          await writeResponse(res, response)
+          return
+        }
+      }
       const bodyLimit =
         method === 'POST' && pathname === APK_UPLOAD_PATH
           ? APK_BODY_LIMIT
