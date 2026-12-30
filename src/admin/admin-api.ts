@@ -485,6 +485,7 @@ export async function handleAdminApi(request: Request, env: ServerEnv): Promise<
     route === 'nexio/update/beta' ||
     route === 'nexio/update/beta/history' ||
     route === 'nexio/update/stable/history' ||
+    route === 'nexio/feedback/upload' ||
     route === 'nexio/update/activate' ||
     route === 'nexio/update/history' ||
     route === 'nexio/update/history/delete' ||

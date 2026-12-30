@@ -437,6 +437,101 @@ async function main() {
   response = await call('/admin/api/nexio/feedback/delete', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: feedbackId }) })
   check('后台删除反馈', response.status === 200, await response.clone().text())
 
+  // 9b) 反馈附件 + 多轮回复 + 老接口兼容
+  {
+    const devA = `selftest_fb_a_${suffix}`
+    const devB = `selftest_fb_b_${suffix}`
+    const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+    const zipBytes = Buffer.from('504b050600000000000000000000000000000000000000', 'hex')
+    const upPngRes = await post('/Nexio-Next/api/feedback/upload', { device_id: devA, filename: '测试图.png', mime: 'image/png', base64: pngBytes.toString('base64') })
+    const upPng = await readJson(upPngRes)
+    const upZip = await readJson(await post('/Nexio-Next/api/feedback/upload', { device_id: devA, filename: '日志包.zip', mime: 'application/zip', base64: zipBytes.toString('base64') }))
+    check('上传 PNG 与 zip 附件', upPngRes.status === 200 && upPng.ok && upZip.ok && /^ff_/.test(upPng.file?.id || '') && upPng.file.url.startsWith('http'), JSON.stringify({ upPng, upZip }))
+
+    // 单文件 20MB 恰好通过，20MB+1 拒绝
+    const exact20 = Buffer.alloc(20 * 1024 * 1024, 7)
+    const over20 = Buffer.alloc(20 * 1024 * 1024 + 1, 8)
+    const up20 = await post('/Nexio-Next/api/feedback/upload', { device_id: devA, filename: 'exact20.bin', mime: 'application/octet-stream', base64: exact20.toString('base64') })
+    const up20Body = await readJson(up20)
+    const overRes = await post('/Nexio-Next/api/feedback/upload', { device_id: devA, filename: 'over20.bin', mime: 'application/octet-stream', base64: over20.toString('base64') })
+    check('20MB 恰好允许、超 20MB 拒绝（413 中文提示）',
+      up20.status === 200 && up20Body.ok === true && overRes.status === 413 && (await overRes.text()).includes('20 MB'),
+      `${up20.status}/${overRes.status}`)
+
+    // 提交带附件反馈（此时挂载 1 张图 + 1 个 zip）
+    body = await readJson(await post('/Nexio-Next/api/feedback', {
+      device_id: devA, type: 'bug', title: '[自检]附件与回复', content: '初始正文五个字以上',
+      files: [{ id: upPng.file.id }, { id: upZip.file.id }],
+    }))
+    const fbId2 = body?.id
+    check('提交带附件反馈返回 messages/files 且 status_note 兼容字段存在',
+      !!fbId2 && Array.isArray(body?.messages) && body.messages.length === 1 && body.messages[0].role === 'user' &&
+      body.files?.length === 2 && typeof body.status_note === 'string', JSON.stringify(body).slice(0, 300))
+
+    // 用别人的 device_id 回复 -> 403
+    response = await post('/Nexio-Next/api/feedback/reply', { id: fbId2, device_id: devB, text: '越权回复' })
+    check('越权回复他人反馈返回 403', response.status === 403, response.status)
+    // 文字和附件同时为空 -> 400
+    response = await post('/Nexio-Next/api/feedback/reply', { id: fbId2, device_id: devA, text: '   ' })
+    check('回复文字与附件同时为空返回 400', response.status === 400, response.status)
+
+    // 官方回复 -> status_note 同步且 messages 增加 official
+    body = await readJson(await call('/admin/api/nexio/feedback/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: fbId2, reply: '收到，我们会尽快修复' }) }))
+    const roles1 = (body?.record?.messages || []).map((m) => m.role).join(',')
+    check('官方 reply 追加 official 消息并同步 status_note、清除 pending_user_reply',
+      body?.ok === true && roles1 === 'user,official' && body.record.status_note === '收到，我们会尽快修复' && body.record.pending_user_reply === false,
+      JSON.stringify(body).slice(0, 300))
+
+    // 用户回复（带 png 之外的附件：再用刚传的 20MB 文件测试挂载）
+    body = await readJson(await post('/Nexio-Next/api/feedback/reply', { id: fbId2, device_id: devA, text: '补充：录屏在此', files: [{ id: up20Body.file.id }] }))
+    check('用户追加回复成功且带附件', body?.ok === true && body.messages?.length === 3 && body.messages[2].files?.length === 1, JSON.stringify(body).slice(0, 250))
+
+    // 100MB 累计边界测试：已有 1 + 20MB 附件，再传 4 个 20MB 文件 -> 挂载其中 4 个（累计 101MB）拒绝
+    const extraIds = []
+    for (let i = 0; i < 4; i += 1) {
+      const b = Buffer.alloc(20 * 1024 * 1024, i + 11)
+      const r = await post('/Nexio-Next/api/feedback/upload', { device_id: devA, filename: `chunk${i}.bin`, mime: 'application/octet-stream', base64: b.toString('base64') })
+      const j = await readJson(r)
+      if (j?.file?.id) extraIds.push(j.file.id)
+    }
+    // 现有该反馈附件累计 20MB + 小图 + 小zip（约 20MB）；再加 4 个 20MB = 100MB 边界，再加 1 个就超 100MB
+    const oneMore = Buffer.alloc(1024 * 1024, 9) // 1MB
+    const oneMoreJ = await readJson(await post('/Nexio-Next/api/feedback/upload', { device_id: devA, filename: 'extra1mb.bin', mime: 'application/octet-stream', base64: oneMore.toString('base64') }))
+    const rAt100 = await post('/Nexio-Next/api/feedback/reply', { id: fbId2, device_id: devA, text: '累计到约100MB', files: extraIds.slice(0, 3).map((id) => ({ id })) })
+    // 20 + 60 = 80MB（<=100），下一步再加 20+1 会超
+    const at80 = rAt100.status === 200
+    const rOver100 = await post('/Nexio-Next/api/feedback/reply', { id: fbId2, device_id: devA, text: '超100MB', files: [{ id: extraIds[3] }, { id: oneMoreJ.file.id }] })
+    const overBody = await readJson(rOver100)
+    check('单条反馈累计附件大小上限校验',
+      at80 && rOver100.status === 413 && String(overBody.error || '').includes('100 MB'),
+      `at80=${at80} rOver=${rOver100.status} body=${JSON.stringify(overBody)}`)
+
+    // mine 查询应含完整 messages（user, official, user, user）且 status_note 仍为最新官方回复
+    const mine = await readJson(await call('/Nexio-Next/api/feedback/mine?device_id=' + encodeURIComponent(devA)))
+    const recMine = (mine.records || []).find((r) => r.id === fbId2)
+    check('mine 返回多轮 messages 且角色顺序正确、status_note 保持最新官方回复',
+      recMine && recMine.messages.map((m) => m.role).join(',') === 'user,official,user,user' && recMine.status_note === '收到，我们会尽快修复',
+      JSON.stringify(recMine).slice(0, 300))
+
+    // 老后台只写 status_note 的写法：与最后一条 official 不同则自动追加一条
+    body = await readJson(await call('/admin/api/nexio/feedback/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: fbId2, status_note: '老接口兼容备注' }) }))
+    const rolesLegacy = (body?.record?.messages || []).map((m) => m.role)
+    check('老写法只改 status_note 自动追加 official 且不重复',
+      rolesLegacy[rolesLegacy.length - 1] === 'official' && body.record.status_note === '老接口兼容备注', JSON.stringify(rolesLegacy))
+    body = await readJson(await call('/admin/api/nexio/feedback/update', { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: fbId2, status_note: '老接口兼容备注' }) }))
+    check('重复保存相同 status_note 不重复追加', body.record.messages.length === rolesLegacy.length, String(body.record.messages.length))
+
+    // 清理测试反馈与附件文件
+    const dlBefore = await fetch(body.record.messages[0].files[0].url)
+    check('公网下载附件字节正确（inline 图片）',
+      dlBefore.status === 200 && (await dlBefore.arrayBuffer()).byteLength === pngBytes.byteLength && (dlBefore.headers.get('content-disposition') || '').startsWith('inline'),
+      String(dlBefore.status))
+    const pngUrlForDelete = body.record.messages[0].files[0].url
+    response = await post('/Nexio-Next/api/feedback/delete', { id: fbId2, device_id: devA })
+    const dlAfter = await fetch(pngUrlForDelete)
+    check('删除反馈后名下独占附件不可下载且元数据已清理', response.status === 200 && dlAfter.status === 404, `${response.status}/${dlAfter.status}`)
+  }
+
   // 10) 分享口令
   body = await readJson(await post('/Nexio-Next/api/share', { schedule_name: '自检课表', schedule_data: { courses: [{ name: '高数', note: '带计算器' }] } }))
   const code = body?.code

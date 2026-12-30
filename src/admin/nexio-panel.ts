@@ -16,6 +16,15 @@ type FeedbackRow = {
   created_at: string
   updated_at: string
   roadmap?: boolean
+  pending_user_reply?: boolean
+  messages?: Array<{
+    id: string
+    role: 'user' | 'official'
+    text: string
+    files?: Array<{ id: string; name: string; size: number; mime: string; url: string }>
+    created_at: string
+  }>
+  files?: Array<{ id: string; name: string; size: number; mime: string; url: string }>
   timeline?: Array<{ status: string; note: string; version: string; at: string }>
 }
 
@@ -608,6 +617,116 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           value: record.status_note ?? '',
           placeholder: d['admin.nexioNote'],
         })
+
+        // 对话流与官方回复区
+        const formatSize = (n: number): string => {
+          if (n < 1024) return `${n} B`
+          if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+          return `${(n / 1024 / 1024).toFixed(1)} MB`
+        }
+        const threadBox = h('div', { class: 'admin-fb-thread' })
+        const messages = Array.isArray(record.messages) ? record.messages : []
+        const renderMessageFiles = (files: NonNullable<FeedbackRow['files']>): HTMLElement =>
+          h('div', { class: 'admin-fb-files' }, files.map((f) => {
+            if (f.mime && f.mime.startsWith('image/')) {
+              const link = h('a', { href: f.url, target: '_blank', rel: 'noopener noreferrer', title: f.name }, [
+                h('img', { src: f.url, alt: f.name, class: 'admin-fb-thumb', loading: 'lazy' }),
+              ])
+              return link
+            }
+            return h('a', { class: 'admin-fb-file-link', href: f.url, target: '_blank', rel: 'noopener noreferrer', download: f.name, text: `📎 ${f.name} (${formatSize(f.size)})` })
+          }))
+
+        for (const m of messages) {
+          const isOfficial = m.role === 'official'
+          const bubble = h('div', { class: 'admin-fb-bubble ' + (isOfficial ? 'is-official' : 'is-user') }, [
+            h('div', { class: 'admin-fb-bubble__head' }, [
+              h('span', { class: 'admin-fb-bubble__role', text: isOfficial ? '官方' : '用户' }),
+              h('span', { class: 'admin-hint mono', text: m.created_at || '' }),
+            ]),
+            ...(m.text ? [h('div', { class: 'admin-fb-bubble__text', text: m.text })] : []),
+          ])
+          if (m.files && m.files.length) bubble.append(renderMessageFiles(m.files))
+          threadBox.append(bubble)
+        }
+        if (!messages.length) {
+          threadBox.append(h('p', { class: 'admin-hint', text: '暂无对话记录' }))
+        }
+
+        const replyInput = h('textarea', { class: 'admin-textarea', rows: '3', placeholder: '输入官方回复正文（可只发附件，留空正文需带附件）…', maxLength: 2000 })
+        const replyFileInput = h('input', { class: 'admin-input', type: 'file', multiple: true, accept: '*/*' })
+        const replyStatus = h('span', { class: 'admin-hint' })
+        const pendingFiles: Array<{ id: string; name: string; size: number; mime: string; url: string }> = []
+        const replyBtn = h('button', { class: 'btn btn--primary admin-btn', type: 'button', text: '发送官方回复' })
+        replyFileInput.addEventListener('change', () => {
+          const chosen = replyFileInput.files ? Array.from(replyFileInput.files) : []
+          const names = chosen.map((f) => `${f.name}（${formatSize(f.size)}）`).join('、')
+          replyStatus.textContent = names ? `已选：${names}` : ''
+        })
+        replyBtn.addEventListener('click', () => {
+          void (async () => {
+            const text = replyInput.value.trim()
+            const chosen = replyFileInput.files ? Array.from(replyFileInput.files) : []
+            if (!text && chosen.length === 0 && pendingFiles.length === 0) {
+              replyStatus.textContent = '请填写回复内容或选择附件'
+              return
+            }
+            replyBtn.setAttribute('disabled', '')
+            replyBtn.textContent = '发送中…'
+            try {
+              // 逐文件上传到公开附件接口（device_id 用 "admin"）
+              for (const f of chosen) {
+                if (f.size > 20 * 1024 * 1024) throw new Error(`「${f.name}」超过 20 MB`)
+                replyStatus.textContent = `正在上传 ${f.name}…`
+                const b64 = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader()
+                  reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
+                  reader.onerror = () => reject(new Error('读取文件失败'))
+                  reader.readAsDataURL(f)
+                })
+                const up = await request(`${ADMIN_API_BASE}nexio/feedback/upload`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ device_id: 'admin', filename: f.name, mime: f.type || 'application/octet-stream', base64: b64 }),
+                })
+                const upFile = (up.data as { file?: { id: string; name: string; size: number; mime: string; url: string }; error?: string } | null)?.file
+                if (!up.ok || !upFile) {
+                  throw new Error((up.data as { error?: string } | null)?.error || `上传失败（${up.status}）`)
+                }
+                pendingFiles.push(upFile)
+              }
+              replyStatus.textContent = '正在提交回复…'
+              const res = await request(`${NEXIO_ADMIN_API}/feedback/update`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  id: record.id,
+                  reply: text,
+                  files: pendingFiles,
+                  status: select.value,
+                  version: version.value.trim(),
+                  roadmap: publicBox.checked,
+                }),
+              })
+              if (!res.ok) {
+                throw new Error((res.data as { error?: string } | null)?.error || `失败（${res.status}）`)
+              }
+              replyInput.value = ''
+              replyFileInput.value = ''
+              pendingFiles.length = 0
+              replyStatus.textContent = '已发送官方回复'
+              notify('官方回复已发送', false)
+              void load()
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              replyStatus.textContent = msg
+              notify(msg, true)
+            } finally {
+              replyBtn.removeAttribute('disabled')
+              replyBtn.textContent = '发送官方回复'
+            }
+          })()
+        })
         const publicBox = h('input', { type: 'checkbox', checked: record.roadmap === true })
         const update = h('button', { class: 'btn btn--primary admin-btn', type: 'button', text: d['admin.nexioUpdate'] })
         const remove = h('button', { class: 'btn btn--ghost admin-btn', type: 'button', text: d['admin.nexioDelete'] })
@@ -618,10 +737,16 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
         const badge = h('span', { class: 'admin-nexio-badge', text: '' })
 
         // 每个卡片单独的状态提示，刷新列表后仍可见
-        const article = h('article', { class: articleClass, 'data-id': record.id }, [
+        const pendingBadge = record.pending_user_reply
+          ? h('span', { class: 'admin-fb-pending-badge', text: '有新回复待处理' })
+          : null
+        const article = h('article', { class: articleClass + (record.pending_user_reply ? ' has-user-reply' : ''), 'data-id': record.id }, [
           h('div', { class: 'admin-nexio-top' }, [
             h('div', { class: 'admin-nexio-titlewrap' }, [
-              h('strong', { text: record.title }),
+              h('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' }, [
+                h('strong', { text: record.title }),
+                ...(pendingBadge ? [pendingBadge] : []),
+              ]),
               h('span', { class: 'admin-hint mono', text: `${d['admin.nexioId']} ${record.id} · ${d['admin.nexioCreated']} ${record.created_at}` }),
               h('span', {
                 class: 'admin-nexio-email',
@@ -631,6 +756,13 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
             h('span', { class: 'admin-nexio-status' }, [badge]),
           ]),
           h('p', { class: 'admin-nexio-content', text: record.content }),
+          threadBox,
+          h('div', { class: 'admin-fb-reply-box' }, [
+            h('strong', { class: 'admin-stats-sub', text: '官方回复（支持图片/视频/zip 等任意附件）' }),
+            replyInput,
+            h('div', { class: 'admin-actions', style: 'align-items:center' }, [replyFileInput, replyBtn]),
+            replyStatus,
+          ]),
           h('div', { class: 'admin-grid' }, [
             field(d['admin.nexioSummary'], summary),
             field(d['admin.nexioVersion'], version),

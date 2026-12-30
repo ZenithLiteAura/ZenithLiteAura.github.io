@@ -23,6 +23,7 @@ import { createServer } from 'node:http'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SqliteKv } from './sqlite-kv.mjs'
 
@@ -54,6 +55,10 @@ const HARD_BODY_LIMIT = 8 * 1024 * 1024
 /** APK 上传专用上限：base64 后的请求体不超过 152 MiB（原文件约 100 MB 以内），其余接口仍保持 8 MiB。 */
 const APK_UPLOAD_PATH = '/admin/api/nexio/update/upload-apk'
 const APK_BODY_LIMIT = 152 * 1024 * 1024
+/** 反馈附件上传专用上限：base64 后的请求体不超过 30 MiB（可装下 20 MB 附件）。 */
+const FEEDBACK_UPLOAD_PATH = '/Nexio-Next/api/feedback/upload'
+const ADMIN_FEEDBACK_UPLOAD_PATH = '/admin/api/nexio/feedback/upload'
+const FEEDBACK_UPLOAD_BODY_LIMIT = 30 * 1024 * 1024
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -272,21 +277,23 @@ function readBody(req, limit = HARD_BODY_LIMIT) {
     const chunks = []
     let size = 0
     let done = false
+    let overflow = false
     const finish = (value) => {
       if (done) return
       done = true
       resolveBody(value)
     }
     req.on('data', (chunk) => {
+      if (overflow) return
       size += chunk.length
       if (size > limit) {
-        finish(null)
-        req.destroy()
+        overflow = true
+        // 超限后丢弃剩余数据但不立即断开 socket，让上层能正常返回 413 JSON
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => finish(Buffer.concat(chunks)))
+    req.on('end', () => finish(overflow ? null : Buffer.concat(chunks)))
     req.on('error', () => finish(null))
     req.on('aborted', () => finish(null))
   })
@@ -339,6 +346,11 @@ async function writeResponse(res, response) {
     res.end()
     return
   }
+  // 支持流式响应（如大附件下载流）：边下边写，不一次性读入内存
+  if (typeof response.body.getReader === 'function') {
+    Readable.fromWeb(response.body).on('error', () => res.destroy()).pipe(res)
+    return
+  }
   const buffer = Buffer.from(await response.arrayBuffer())
   res.end(buffer)
 }
@@ -367,7 +379,12 @@ const server = createServer((req, res) => {
       }
 
       const needsBody = method !== 'GET' && method !== 'HEAD'
-      const bodyLimit = method === 'POST' && pathname === APK_UPLOAD_PATH ? APK_BODY_LIMIT : HARD_BODY_LIMIT
+      const bodyLimit =
+        method === 'POST' && pathname === APK_UPLOAD_PATH
+          ? APK_BODY_LIMIT
+          : method === 'POST' && (pathname === FEEDBACK_UPLOAD_PATH || pathname === ADMIN_FEEDBACK_UPLOAD_PATH)
+            ? FEEDBACK_UPLOAD_BODY_LIMIT
+            : HARD_BODY_LIMIT
       const body = needsBody ? await readBody(req, bodyLimit) : Buffer.alloc(0)
       if (needsBody && body === null) {
         res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' })

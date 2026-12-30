@@ -18,6 +18,10 @@ const SHARE_NOTE_LIMIT = 50
 const MAX_SHARE_NAME = 80
 const MAX_FEEDBACK_TITLE = 80
 const MAX_FEEDBACK_CONTENT = 2000
+const FB_FILE_MAX_BYTES = 20 * 1024 * 1024
+const FB_TOTAL_MAX_BYTES = 100 * 1024 * 1024
+const FB_UPLOAD_BODY_LIMIT = 30 * 1024 * 1024
+const FB_FILE_META_PREFIX = 'nexio-next:fbfile:'
 const MAX_EMAIL = 120
 const MAX_SCHOOL = 64
 const MAX_SCRIPT = 512 * 1024
@@ -121,6 +125,36 @@ interface FeedbackRecord extends JsonObject {
   updated_at: string
   timeline: Array<{ status: string; note: string; version: string; at: string }>
   roadmap: boolean
+  messages?: FeedbackMessage[]
+  files?: FeedbackFileMeta[]
+  pending_user_reply?: boolean
+}
+
+interface FeedbackFileMeta {
+  id: string
+  name: string
+  size: number
+  mime: string
+  url: string
+}
+
+interface FeedbackFileRecord {
+  id: string
+  device_id: string
+  filename: string
+  safe_name: string
+  mime: string
+  size: number
+  feedback_id: string
+  created_at: string
+}
+
+interface FeedbackMessage {
+  id: string
+  role: 'user' | 'official'
+  text: string
+  files: FeedbackFileMeta[]
+  created_at: string
 }
 
 interface StatsInstallRecord {
@@ -335,8 +369,322 @@ async function getShare(request: Request, env: Env): Promise<Response> {
 
 /* ------------------------------ 反馈 ------------------------------ */
 
-function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObject {
+function fbUploadRoot(): string {
+  return (typeof process !== 'undefined' && process.env?.FB_UPLOAD_DIR) || '/srv/zenithliteaura/fb-uploads'
+}
+
+/** 清洗文件名：只保留 basename、去控制字符和路径分隔符，限长，避免路径穿越。 */
+function sanitizeFbFilename(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw : ''
+  const base = s.replace(/\\/g, '/').split('/').pop() || ''
+  const cleaned = base.replace(/[\u0000-\u001f<>:"|?*]/g, '_').trim().replace(/^\.+/, '_')
+  return cleaned.slice(0, 120) || 'file'
+}
+
+function requestPublicOrigin(request: Request): string {
+  const proto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim()
+  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').split(',')[0].trim()
+  if (host) return `${proto || new URL(request.url).protocol.replace(':', '')}://${host}`
+  return new URL(request.url).origin
+}
+
+function fbFilePublicMeta(rec: FeedbackFileRecord, origin: string): FeedbackFileMeta {
+  return {
+    id: rec.id,
+    name: rec.filename || rec.safe_name || 'file',
+    size: rec.size,
+    mime: rec.mime || 'application/octet-stream',
+    url: `${origin}/Nexio-Next/api/feedback/file/${rec.id}`,
+  }
+}
+
+/** 把消息里的文件对象重建为公网 URL（以当前请求 host 为准）。 */
+function normalizeMessagesForOutput(record: FeedbackRecord, origin: string): FeedbackMessage[] {
+  const synthIdBase = `legacy_${record.id}`
+  const toOutFiles = (list: unknown): FeedbackFileMeta[] => {
+    if (!Array.isArray(list)) return []
+    const out: FeedbackFileMeta[] = []
+    for (const f of list) {
+      if (!isObject(f)) continue
+      const id = asString(f.id, 80)
+      if (!id) continue
+      out.push({
+        id,
+        name: asString(f.name, 200) || 'file',
+        size: Number(f.size) > 0 ? Number(f.size) : 0,
+        mime: asString(f.mime, 100) || 'application/octet-stream',
+        url: `${origin}/Nexio-Next/api/feedback/file/${id}`,
+      })
+    }
+    return out
+  }
+  if (Array.isArray(record.messages) && record.messages.length > 0) {
+    return record.messages
+      .filter((m): m is FeedbackMessage => isObject(m) && typeof m.id === 'string')
+      .map((m) => ({
+        id: m.id,
+        role: (m.role === 'official' ? 'official' : 'user') as 'official' | 'user',
+        text: typeof m.text === 'string' ? m.text : '',
+        files: toOutFiles(m.files),
+        created_at: String(m.created_at || record.created_at || ''),
+      }))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+  }
+  // 老记录兼容：原始正文合成 user 消息，非空 status_note 合成 official 消息
+  const out: FeedbackMessage[] = []
+  const baseTime = record.created_at || nowIso()
+  out.push({
+    id: `${synthIdBase}_u`,
+    role: 'user',
+    text: record.content || '',
+    files: toOutFiles(record.files),
+    created_at: baseTime,
+  })
+  if (record.status_note && String(record.status_note).trim()) {
+    out.push({
+      id: `${synthIdBase}_o`,
+      role: 'official',
+      text: String(record.status_note),
+      files: [],
+      created_at: record.updated_at || baseTime,
+    })
+  }
+  return out
+}
+
+/** 汇总一条反馈下所有消息引用的附件（按 id 去重）。 */
+function collectFeedbackFiles(messages: FeedbackMessage[]): FeedbackFileMeta[] {
+  const map = new Map<string, FeedbackFileMeta>()
+  for (const m of messages) {
+    for (const f of m.files || []) {
+      if (f?.id && !map.has(f.id)) map.set(f.id, f)
+    }
+  }
+  return [...map.values()]
+}
+
+function sumFileBytes(files: Array<{ size: number }>): number {
+  return files.reduce((acc, f) => acc + (Number(f.size) || 0), 0)
+}
+
+/** 校验并绑定附件 id 列表：只能挂自己上传的、未被别的反馈占用的文件；累计大小不超过 100MB。 */
+async function attachFilesForFeedback(
+  kv: NonNullable<Env['ADMIN_KV']>,
+  rawFiles: unknown,
+  ownerDeviceId: string,
+  feedbackId: string,
+  existingFiles: FeedbackFileMeta[],
+  origin: string,
+): Promise<{ files: FeedbackFileMeta[] } | Response> {
+  if (rawFiles === undefined || rawFiles === null) return { files: [] }
+  if (!Array.isArray(rawFiles)) return errorResponse(400, 'files 必须是数组')
+  if (rawFiles.length > 20) return errorResponse(400, '单次最多上传 20 个附件')
+  const resolved: FeedbackFileMeta[] = []
+  for (const item of rawFiles) {
+    const fid = typeof item === 'string' ? item : isObject(item) ? asString(item.id, 80) : ''
+    if (!fid || !/^ff_[A-Za-z0-9_-]+$/.test(fid)) return errorResponse(400, '附件 id 格式不正确')
+    const stored = await kv.get(`${FB_FILE_META_PREFIX}${fid}`)
+    if (!stored) return errorResponse(404, '附件不存在或已被清理')
+    let rec: FeedbackFileRecord
+    try {
+      rec = JSON.parse(stored) as FeedbackFileRecord
+    } catch {
+      return errorResponse(500, '附件元数据损坏')
+    }
+    // 后台用固定设备标识 "admin" 上传官方回复附件
+    if (rec.device_id !== ownerDeviceId) {
+      return errorResponse(403, '无权使用该附件')
+    }
+    if (rec.feedback_id && rec.feedback_id !== feedbackId) {
+      return errorResponse(409, '该附件已属于其它反馈，不能重复挂载')
+    }
+    if (rec.size > FB_FILE_MAX_BYTES) {
+      return errorResponse(413, '单个附件不能超过 20 MB')
+    }
+    // 若文件还在磁盘上，按实际文件大小为准
+    resolved.push(fbFilePublicMeta(rec, origin))
+  }
+  const allCurrent = [...existingFiles]
+  const currentIds = new Set(existingFiles.map((f) => f.id))
+  for (const f of resolved) {
+    if (!currentIds.has(f.id)) {
+      currentIds.add(f.id)
+      allCurrent.push(f)
+    }
+  }
+  if (sumFileBytes(allCurrent) > FB_TOTAL_MAX_BYTES) {
+    return errorResponse(413, '附件总大小不能超过 100 MB')
+  }
+  // 标记归属到该反馈
+  for (const recItem of rawFiles) {
+    const fid = typeof recItem === 'string' ? recItem : isObject(recItem) ? asString(recItem.id, 80) : ''
+    if (!fid) continue
+    const key = `${FB_FILE_META_PREFIX}${fid}`
+    const stored = await kv.get(key)
+    if (!stored) continue
+    try {
+      const rec = JSON.parse(stored) as FeedbackFileRecord
+      if (rec.feedback_id !== feedbackId) {
+        rec.feedback_id = feedbackId
+        await kv.put(key, JSON.stringify(rec))
+      }
+    } catch { /* ignore */ }
+  }
+  return { files: resolved }
+}
+
+/** 删除反馈时清理名下附件：只删没有被其它反馈引用的文件。 */
+async function cleanupFeedbackFiles(kv: NonNullable<Env['ADMIN_KV']>, feedbackId: string): Promise<void> {
+  if (typeof process === 'undefined' || !process.versions?.node) return
+  try {
+    const fs = await import('node:fs/promises')
+    // 找出所有反馈（含将删掉的这条之外的）正在引用的 file id 集合
+    const allRaw = await readRecordsByPrefix<FeedbackRecord>(kv, 'nexio-next:fb:')
+    const referencedElsewhere = new Set<string>()
+    for (const rec of allRaw) {
+      if (!rec || rec.id === feedbackId) continue
+      for (const m of rec.messages || []) {
+        for (const f of m.files || []) if (f?.id) referencedElsewhere.add(f.id)
+      }
+      for (const f of rec.files || []) if (f?.id) referencedElsewhere.add(f.id)
+    }
+    // 找出挂在该反馈名下或曾由该反馈拥有的文件记录
+    const metaKeys = await listKvKeys(kv, FB_FILE_META_PREFIX)
+    for (const key of metaKeys) {
+      const raw = await kv.get(key)
+      if (!raw) continue
+      try {
+        const meta = JSON.parse(raw) as FeedbackFileRecord
+        if (meta.feedback_id !== feedbackId) continue
+        await kv.delete(key)
+        if (referencedElsewhere.has(meta.id)) continue
+        const dir = `${fbUploadRoot()}/${meta.id}`
+        await fs.unlink(`${dir}/${meta.safe_name}`).catch(() => {})
+        await fs.rmdir(dir).catch(() => {})
+      } catch { /* ignore */ }
+    }
+    // 顺带清理超过 24 小时仍未挂载到任何反馈的孤儿附件（用户传了附件但没点提交）
+    try {
+      const entries = await fs.readdir(fbUploadRoot())
+      for (const name of entries) {
+        if (referencedElsewhere.has(name)) continue
+        if (await kv.get(`${FB_FILE_META_PREFIX}${name}`)) continue
+        const dir = `${fbUploadRoot()}/${name}`
+        const st = await fs.stat(dir).catch(() => null)
+        if (st && Date.now() - st.mtimeMs > 24 * 3600 * 1000) {
+          const files = await fs.readdir(dir).catch(() => [])
+          for (const f of files) await fs.unlink(`${dir}/${f}`).catch(() => {})
+          await fs.rmdir(dir).catch(() => {})
+        }
+      }
+    } catch { /* ignore */ }
+  } catch { /* 非 Node 环境忽略 */ }
+}
+
+/** 公开上传单个反馈附件（支持任意文件类型，单文件 ≤20 MB）。 */
+async function uploadFeedbackFile(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const limited = await rateLimit(kv, 'feedback-upload', clientIp(request), 60, 600)
+  if (limited) return limited
+
+  // 兼容 admin 后台请求：管理员已登录会话或 admin 设备标识均可
+  const raw = await readJsonBody(request, FB_UPLOAD_BODY_LIMIT)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const deviceId = asString(raw.device_id, 80)
+  if (!deviceId) return errorResponse(400, 'device_id 不能为空')
+
+  if (typeof raw.base64 !== 'string' || !raw.base64) return errorResponse(400, '缺少 base64 文件内容')
+  const cleanB64 = raw.base64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '')
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleanB64) || cleanB64.length % 4 !== 0) {
+    return errorResponse(400, 'base64 格式不正确')
+  }
+  let bytes: Uint8Array
+  try {
+    bytes = Uint8Array.from(atob(cleanB64), (c) => c.charCodeAt(0))
+  } catch {
+    return errorResponse(400, 'base64 解码失败')
+  }
+  if (bytes.byteLength > FB_FILE_MAX_BYTES) {
+    return json({ ok: false, error: '单个附件不能超过 20 MB' }, 413)
+  }
+
+  const id = `ff_${randomToken(14)}`
+  const filename = sanitizeFbFilename(raw.filename)
+  const mime = asString(raw.mime, 100) || 'application/octet-stream'
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    return errorResponse(501, '当前运行环境不支持附件磁盘存储')
+  }
+  const fs = await import('node:fs/promises')
+  const dir = `${fbUploadRoot()}/${id}`
+  try {
+    await fs.mkdir(dir, { recursive: true, mode: 0o750 })
+    await fs.writeFile(`${dir}/${filename}`, bytes, { mode: 0o640 })
+  } catch (err) {
+    return errorResponse(500, `保存附件失败：${err instanceof Error ? err.message : String(err)}`)
+  }
+  const meta: FeedbackFileRecord = {
+    id,
+    device_id: deviceId,
+    filename: typeof raw.filename === 'string' && raw.filename.trim() ? raw.filename.trim().split(/[\\/]/).pop()!.slice(0, 120) : filename,
+    safe_name: filename,
+    mime,
+    size: bytes.byteLength,
+    feedback_id: '',
+    created_at: new Date().toISOString(),
+  }
+  await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+  const file = fbFilePublicMeta(meta, requestPublicOrigin(request))
+  return json({ ok: true, file })
+}
+
+/** 公开下载/预览附件（返回 Response 流，由 Node server.mjs 流式 pipe 到客户端）。 */
+async function downloadFeedbackFile(request: Request, env: Env, fileId: string): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  if (!/^ff_[A-Za-z0-9_-]+$/.test(fileId)) return errorResponse(404, '文件不存在')
+  const stored = await kv.get(`${FB_FILE_META_PREFIX}${fileId}`)
+  if (!stored) return errorResponse(404, '文件不存在')
+  let meta: FeedbackFileRecord
+  try {
+    meta = JSON.parse(stored) as FeedbackFileRecord
+  } catch {
+    return errorResponse(500, '文件元数据损坏')
+  }
+  if (typeof process === 'undefined' || !process.versions?.node) return errorResponse(404, '文件不存在')
+  const path = `${fbUploadRoot()}/${meta.id}/${meta.safe_name}`
+  try {
+    const fs = await import('node:fs/promises')
+    const { createReadStream } = await import('node:fs')
+    const { Readable } = await import('node:stream')
+    const info = await fs.stat(path)
+    if (!info.isFile()) return errorResponse(404, '文件不存在')
+    const mime = meta.mime || 'application/octet-stream'
+    const isImage = mime.startsWith('image/')
+    const encodedName = encodeURIComponent(meta.filename || meta.safe_name).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    const headers: Record<string, string> = {
+      'content-type': mime,
+      'content-length': String(info.size),
+      'content-disposition': isImage
+        ? `inline; filename*=UTF-8''${encodedName}`
+        : `attachment; filename*=UTF-8''${encodedName}`,
+      'cache-control': 'public, max-age=3600',
+      'x-content-type-options': 'nosniff',
+      'access-control-allow-origin': '*',
+    }
+    if (request.method.toUpperCase() === 'HEAD') return new Response(null, { status: 200, headers })
+    const stream = Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>
+    return new Response(stream, { status: 200, headers })
+  } catch {
+    return errorResponse(404, '文件不存在')
+  }
+}
+
+function feedbackPublic(record: FeedbackRecord, includeContent = true, origin = ''): JsonObject {
   const status = canonicalStatus(record.status)
+  const baseOrigin = origin || `https://zenithliteaura.site`
+  const messages = normalizeMessagesForOutput(record, baseOrigin)
   const out: JsonObject = {
     id: record.id,
     type: record.type,
@@ -347,10 +695,13 @@ function feedbackPublic(record: FeedbackRecord, includeContent = true): JsonObje
     status_note: record.status_note || '',
     version: record.version || '',
     updated_at: record.updated_at,
+    messages,
+    files: collectFeedbackFiles(messages),
   }
   if (includeContent) {
     out.content = record.content
     out.created_at = record.created_at
+    out.pending_user_reply = record.pending_user_reply === true
     out.timeline = Array.isArray(record.timeline)
       ? record.timeline.map((entry) => ({ ...entry, status: canonicalStatus(entry.status) }))
       : record.timeline
@@ -395,7 +746,7 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
   const limited = await rateLimit(kv, 'feedback-submit', clientIp(request), 12, 600)
   if (limited) return limited
 
-  const raw = await readJsonBody(request, 32 * 1024)
+  const raw = await readJsonBody(request, 256 * 1024)
   if (raw instanceof Response) return raw
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
   const deviceId = validateDeviceId(raw.device_id)
@@ -422,6 +773,19 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
 
   const now = new Date()
   const id = `fb_${randomToken(9)}`
+  const origin = requestPublicOrigin(request)
+  const hasFiles = Array.isArray(raw.files) && raw.files.length > 0
+  const initFiles = hasFiles
+    ? await attachFilesForFeedback(kv, raw.files, deviceId, id, [], origin)
+    : { files: [] as FeedbackFileMeta[] }
+  if (initFiles instanceof Response) return initFiles
+  const firstMsg: FeedbackMessage = {
+    id: `msg_${randomToken(10)}`,
+    role: 'user',
+    text: content,
+    files: initFiles.files,
+    created_at: new Date(now.getTime()).toISOString(),
+  }
   const timeline = [{ status: 'pending', note: '待处理', version: '', at: nowIso(now.getTime()) }]
   const record: FeedbackRecord = {
     id,
@@ -439,6 +803,8 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
     timeline,
     roadmap: false,
     summary: '',
+    messages: [firstMsg],
+    files: initFiles.files,
     app_version: asString(raw.app_version, 40),
     platform: asString(raw.platform, 20),
     os_version: asString(raw.os_version, 40),
@@ -451,7 +817,9 @@ async function submitFeedback(request: Request, env: Env): Promise<Response> {
   await addIndex(kv, 'nexio-next:all', id)
   await addIndex(kv, `nexio-next:dev:${hashKey(deviceId)}`, id)
   if (email) await addIndex(kv, `nexio-next:mail:${hashKey(email)}`, id)
-  return json({ id }, 201)
+  // 保持老客户端兼容：返回 id + ok + 完整记录字段
+  const pub = feedbackPublic(record, true, origin)
+  return json({ id, ok: true, record: { ...pub, device_id: deviceId }, ...pub }, 201)
 }
 
 /**
@@ -504,7 +872,63 @@ async function mineFeedback(request: Request, env: Env): Promise<Response> {
     if (record.device_id === deviceId || (email && recEmail === email)) records.push(record)
   }
   records.sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))
-  return json({ records: records.slice(0, limit).map((r) => feedbackPublic(r)) })
+  const origin = requestPublicOrigin(request)
+  return json({ records: records.slice(0, limit).map((r) => feedbackPublic(r, true, origin)) })
+}
+
+async function replyFeedback(request: Request, env: Env): Promise<Response> {
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const limited = await rateLimit(kv, 'feedback-reply', clientIp(request), 60, 600)
+  if (limited) return limited
+
+  const raw = await readJsonBody(request, 256 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const id = asString(raw.id, 80)
+  const deviceId = validateDeviceId(raw.device_id)
+  if (!id) return errorResponse(400, '缺少反馈编号')
+  if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
+  const key = `nexio-next:fb:${id}`
+  const stored = await kv.get(key)
+  if (!stored) return errorResponse(404, '反馈不存在')
+  let record: FeedbackRecord
+  try {
+    record = JSON.parse(stored) as FeedbackRecord
+  } catch {
+    return errorResponse(500, '反馈记录损坏')
+  }
+  if (record.device_id !== deviceId) return errorResponse(403, '无权回复这条反馈')
+
+  if (raw.text !== undefined && typeof raw.text !== 'string') return errorResponse(400, 'text 必须是字符串')
+  const text = (typeof raw.text === 'string' ? raw.text : '').trim()
+  if (text.length > 2000) return errorResponse(400, '回复内容不能超过 2000 个字')
+
+  const origin = requestPublicOrigin(request)
+  const currentMessages = normalizeMessagesForOutput(record, origin)
+  const existingFiles = collectFeedbackFiles(currentMessages)
+  const attached = await attachFilesForFeedback(kv, raw.files, deviceId, id, existingFiles, origin)
+  if (attached instanceof Response) return attached
+  if (!text && attached.files.length === 0) {
+    return errorResponse(400, '回复文字和附件不能同时为空')
+  }
+
+  const message: FeedbackMessage = {
+    id: `msg_${randomToken(10)}`,
+    role: 'user',
+    text,
+    files: attached.files,
+    created_at: new Date().toISOString(),
+  }
+  record.messages = [...currentMessages, message]
+  record.files = collectFeedbackFiles(record.messages)
+  record.updated_at = nowIso()
+  record.pending_user_reply = true
+  const pubOut = feedbackPublic(record, true, origin)
+  record = { ...record, ...pubOut, device_id: record.device_id, pending_user_reply: record.pending_user_reply === true }
+  await kv.put(key, JSON.stringify(record))
+  const st = canonicalStatus(record.status)
+  return json({ ok: true, message, messages: record.messages, status: st, status_label: statusLabel(st, record.type) })
 }
 
 async function deleteFeedback(request: Request, env: Env): Promise<Response> {
@@ -532,6 +956,7 @@ async function deleteFeedback(request: Request, env: Env): Promise<Response> {
   await removeIndex(kv, 'nexio-next:all', id)
   await removeIndex(kv, `nexio-next:dev:${hashKey(record.device_id)}`, id)
   if (record.email) await removeIndex(kv, `nexio-next:mail:${hashKey(record.email)}`, id)
+  await cleanupFeedbackFiles(kv, id)
   return json({ ok: true })
 }
 
@@ -549,7 +974,8 @@ async function roadmapFeedback(request: Request, env: Env): Promise<Response> {
     return !type || record.type === type
   })
   records.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, true)), has_more: offset + limit < records.length })
+  const origin = requestPublicOrigin(request)
+  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, true, origin)), has_more: offset + limit < records.length })
 }
 
 /* ------------------------------ AI 教务脚本 ------------------------------ */
@@ -1811,7 +2237,14 @@ async function adminRecords(env: Env, kind: string): Promise<JsonObject[]> {
       if (kind === 'fb') {
         const status = canonicalStatus(asString(record.status, 40) || 'pending')
         const type = asString(record.type, 12)
-        rows.push({ ...record, status, status_label: statusLabel(status, type) })
+        const msgs = normalizeMessagesForOutput(record as unknown as FeedbackRecord, 'https://zenithliteaura.site')
+        rows.push({
+          ...record,
+          status,
+          status_label: statusLabel(status, type),
+          messages: msgs,
+          files: collectFeedbackFiles(msgs),
+        })
       } else {
         rows.push({ ...record, script: typeof record.script === 'string' ? record.script.slice(0, 2000) : '' })
       }
@@ -1846,7 +2279,7 @@ async function adminFeedbackList(request: Request, env: Env): Promise<Response> 
 async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
-  const raw = await readJsonBody(request, 32 * 1024)
+  const raw = await readJsonBody(request, 256 * 1024)
   if (raw instanceof Response) return raw
   if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
   const id = asString(raw.id, 80)
@@ -1863,7 +2296,18 @@ async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response
   const rawStatus = asString(raw.status, 24)
   const status = rawStatus ? canonicalStatus(rawStatus) : ''
   if (status && !APPROVED_STATUSES.has(status)) return errorResponse(400, 'status 不合法')
-  const note = asString(raw.status_note, 300)
+  const hasReply = raw.reply !== undefined && typeof raw.reply === 'string' && raw.reply.trim().length > 0
+  if (raw.reply !== undefined && typeof raw.reply !== 'string') return errorResponse(400, 'reply 必须是字符串')
+  if (raw.files !== undefined && !Array.isArray(raw.files)) return errorResponse(400, 'files 必须是数组')
+  const replyText = typeof raw.reply === 'string' ? raw.reply.trim() : ''
+  if (replyText.length > 2000) return errorResponse(400, '回复正文不能超过 2000 个字')
+  const hasFilesInput = Array.isArray(raw.files) && raw.files.length > 0
+  // 注意：只在明确传了 status_note 字段且非空时更新原 status_note（避免老前端传空串清掉已有回复）
+  const hasStatusNoteField = typeof raw.status_note === 'string' && raw.status_note.trim().length > 0
+  if (typeof raw.status_note === 'string' && raw.status_note.trim().length > 2000) {
+    return errorResponse(400, 'status_note 不能超过 2000 个字')
+  }
+  const note = typeof raw.status_note === 'string' ? raw.status_note.trim() : ''
   const version = asString(raw.version, 40)
   if (raw.summary !== undefined && typeof raw.summary !== 'string') return errorResponse(400, '摘要格式不正确')
   if (typeof raw.summary === 'string' && raw.summary.trim().length > 300) return errorResponse(400, '摘要不能超过 300 个字')
@@ -1887,12 +2331,56 @@ async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response
   }
   if (summary !== undefined) record.summary = summary
   record.roadmap = roadmap
-  if (note) record.status_note = note
+
+  const origin = requestPublicOrigin(request)
+  const currentMessages = normalizeMessagesForOutput(record, origin)
+  if (hasReply || hasFilesInput) {
+    // 官方回复（可能附带附件）
+    const attached = hasFilesInput
+      ? await attachFilesForFeedback(kv, raw.files, 'admin', record.id, collectFeedbackFiles(currentMessages), origin)
+      : { files: [] as FeedbackFileMeta[] }
+    if (attached instanceof Response) return attached
+    if (!hasReply && attached.files.length === 0) {
+      // 附件为空且无 reply：不追加空消息
+    } else {
+      const replyMsg: FeedbackMessage = {
+        id: `msg_${randomToken(10)}`,
+        role: 'official',
+        text: hasReply ? replyText : '',
+        files: attached.files,
+        created_at: new Date().toISOString(),
+      }
+      record.messages = [...currentMessages, replyMsg]
+      record.files = collectFeedbackFiles(record.messages)
+      if (replyMsg.text) record.status_note = replyMsg.text
+      record.pending_user_reply = false
+    }
+  } else if (hasStatusNoteField) {
+    // 兼容老后台只改 status_note：若非空且与最后一条 official 文本不同则追加一条 official
+    const lastOfficial = [...currentMessages].reverse().find((m) => m.role === 'official')
+    if (!lastOfficial || lastOfficial.text !== note) {
+      const replyMsg: FeedbackMessage = {
+        id: `msg_${randomToken(10)}`,
+        role: 'official',
+        text: note,
+        files: [],
+        created_at: new Date().toISOString(),
+      }
+      record.messages = [...currentMessages, replyMsg]
+      record.files = collectFeedbackFiles(record.messages)
+      record.pending_user_reply = false
+    }
+    record.status_note = note
+  }
   record.updated_at = nowIso()
   await kv.put(key, JSON.stringify(record))
   if (record.roadmap) await addIndex(kv, 'nexio-next:roadmap', id)
   else await removeIndex(kv, 'nexio-next:roadmap', id)
-  return json({ ok: true, record })
+  record.pending_user_reply = record.pending_user_reply === true
+  const full = feedbackPublic(record, true, origin)
+  record.messages = full.messages as FeedbackMessage[]
+  record.files = full.files as FeedbackFileMeta[]
+  return json({ ok: true, record: { ...record, ...full, device_id: record.device_id } })
 }
 
 async function adminFeedbackDelete(request: Request, env: Env): Promise<Response> {
@@ -1914,6 +2402,7 @@ async function adminFeedbackDelete(request: Request, env: Env): Promise<Response
   }
   await kv.delete(`nexio-next:fb:${id}`)
   await kv.delete(`nexio-next:doc:${id}`)
+  await cleanupFeedbackFiles(kv, id)
   return json({ ok: true })
 }
 
@@ -2006,6 +2495,10 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     if (method === 'GET') return adminFeedbackList(request, env)
     return errorResponse(405, '方法不允许')
   }
+  if (subroute === 'feedback/upload') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return uploadFeedbackFile(request, env)
+  }
   if (subroute === 'feedback/update') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return adminFeedbackUpdate(request, env)
@@ -2040,6 +2533,19 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   if (route === '/feedback') {
     if (method === 'POST') return submitFeedback(request, env)
     return errorResponse(405, '方法不允许')
+  }
+  if (route === '/feedback/upload') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return uploadFeedbackFile(request, env)
+  }
+  if (route.startsWith('/feedback/file/')) {
+    if (method !== 'GET' && method !== 'HEAD') return errorResponse(405, '方法不允许')
+    const fileId = route.slice('/feedback/file/'.length).replace(/\/+$/, '')
+    return downloadFeedbackFile(request, env, fileId)
+  }
+  if (route === '/feedback/reply') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return replyFeedback(request, env)
   }
   if (route === '/feedback/mine') {
     if (method === 'GET') return mineFeedback(request, env)
