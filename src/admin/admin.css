@@ -497,7 +497,27 @@
 .admin-fb-thumb{ max-width:150px; max-height:120px; border-radius:6px; border:1px solid var(--line); object-fit:cover; display:block }
 .admin-fb-file-link{ display:inline-block; padding:.3rem .6rem; border:1px solid var(--line); border-radius:6px; font-size:.78rem; color:var(--text-2); text-decoration:none }
 .admin-fb-file-link:hover{ color:var(--primary); border-color:var(--primary) }
-.admin-fb-reply-box{ display:flex; flex-direction:column; gap:.45rem; margin-bottom:1rem; padding:.75rem; border:1px dashed var(--line); border-radius:8px }
+.admin-fb-reply-box{ display:flex; flex-direction:column; gap:.65rem; margin:1rem 0; padding:1rem 1.1rem; border:1px solid var(--line); border-radius:12px; background:var(--card) }
+.admin-fb-reply-box__head{ display:flex; align-items:baseline; justify-content:space-between; gap:.75rem }
+.admin-fb-reply-box__title{ font-size:.92rem; font-weight:600; color:var(--text) }
+.admin-fb-reply-box__sub{ font-size:.74rem; color:var(--text-3) }
+.admin-fb-reply-box__footer{ display:flex; align-items:center; justify-content:space-between; gap:1rem; min-height:40px }
+.admin-fb-reply-status{ font-size:.78rem; color:var(--text-2); flex:1; min-width:0 }
+.admin-fb-summary-input{ resize:vertical; min-height:74px; line-height:1.5 }
+.admin-fb-file-native{ position:absolute; width:1px; height:1px; opacity:0; pointer-events:none }
+.admin-fb-upload-drop{ display:flex; align-items:center; gap:.85rem; padding:.6rem .75rem; border:1px dashed color-mix(in srgb, var(--text-3) 45%, var(--line)); border-radius:10px; background:var(--press); cursor:pointer; transition:border-color .15s ease, background .15s ease; position:relative }
+.admin-fb-upload-drop:hover, .admin-fb-upload-drop.is-dragover{ border-color:var(--primary); background:color-mix(in srgb, var(--primary) 6%, var(--card)) }
+.admin-fb-upload-btn{ appearance:none; border:none; background:var(--card); color:var(--primary); display:inline-flex; align-items:center; gap:.4rem; padding:.42rem .85rem; border-radius:8px; font-size:.84rem; font-weight:500; box-shadow:0 1px 3px rgba(0,0,0,.12); cursor:pointer; white-space:nowrap; flex:none }
+.admin-fb-upload-btn__icon{ font-size:.95rem; line-height:1 }
+.admin-fb-upload-drop__hint{ font-size:.8rem; color:var(--text-3); line-height:1.4 }
+.admin-fb-upload-list{ display:flex; flex-wrap:wrap; gap:.5rem }
+.admin-fb-upload-chip{ display:flex; align-items:center; gap:.55rem; padding:.4rem .5rem .4rem .45rem; border:1px solid var(--line); border-radius:10px; background:var(--press); max-width:300px }
+.admin-fb-upload-chip__ext{ display:grid; place-items:center; min-width:42px; height:34px; padding:0 5px; border-radius:8px; background:color-mix(in srgb, var(--primary) 18%, transparent); color:var(--primary); font-family:var(--font-mono); font-size:.62rem; font-weight:700; letter-spacing:0; flex:none }
+.admin-fb-upload-chip__info{ display:flex; flex-direction:column; min-width:0 }
+.admin-fb-upload-chip__name{ font-size:.8rem; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:185px }
+.admin-fb-upload-chip__size{ font-size:.7rem; color:var(--text-3) }
+.admin-fb-upload-chip__rm{ appearance:none; border:none; background:transparent; color:var(--text-3); font-size:1.15rem; line-height:1; padding:2px 6px; cursor:pointer; border-radius:4px }
+.admin-fb-upload-chip__rm:hover{ color:#e55353; background:rgba(229,83,83,.1) }
 .admin-nexio-item__details{ margin-top:.8rem }
 .admin-nexio-item__right{ display:flex; align-items:center; gap:.5rem; flex:none }
 .admin-nexio-item__summary{ font-size:.75rem; color:var(--text-2) }
