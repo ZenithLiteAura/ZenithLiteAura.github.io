@@ -583,6 +583,44 @@ async function cleanupFeedbackFiles(kv: NonNullable<Env['ADMIN_KV']>, feedbackId
 }
 
 /** 公开上传单个反馈附件（支持任意文件类型，单文件 ≤20 MB）。 */
+/** 实时上传进度（内存态，按 upload_id 跟踪，10 分钟未更新自动清理）。 */
+interface UploadProgressEntry {
+  received: number
+  total: number
+  done: boolean
+  updatedAt: number
+}
+const uploadProgressMap = new Map<string, UploadProgressEntry>()
+const UPLOAD_PROGRESS_RE = /^upl_[A-Za-z0-9_]{6,64}$/
+let uploadProgressTimerStarted = false
+function ensureUploadProgressCleanup(): void {
+  if (uploadProgressTimerStarted || typeof setInterval !== 'function') return
+  uploadProgressTimerStarted = true
+  const timer = setInterval(() => {
+    const now = Date.now()
+    for (const [k, v] of uploadProgressMap) {
+      if (now - v.updatedAt > 10 * 60 * 1000) uploadProgressMap.delete(k)
+    }
+  }, 60_000)
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref: () => void }).unref()
+  }
+}
+
+function getUploadProgress(id: string): Response {
+  const entry = UPLOAD_PROGRESS_MAP_GET(id)
+  return json(
+    entry
+      ? { ok: true, received: entry.received, total: entry.total, done: entry.done }
+      : { ok: true, received: 0, total: 0, done: false },
+    200,
+    { 'cache-control': 'no-store' },
+  )
+}
+function UPLOAD_PROGRESS_MAP_GET(id: string): UploadProgressEntry | undefined {
+  return UPLOAD_PROGRESS_RE.test(id) ? uploadProgressMap.get(id) : undefined
+}
+
 /** 二进制直传上传：直接流式写入磁盘，边读边计数，超 20 MB 立即中止并清理半成品文件。 */
 async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
@@ -593,6 +631,12 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
   const url = new URL(request.url)
   const deviceId = asString(url.searchParams.get('device_id'), 80)
   if (!deviceId) return errorResponse(400, 'device_id 不能为空')
+  const rawUploadId = url.searchParams.get('upload_id') || ''
+  const uploadId = UPLOAD_PROGRESS_RE.test(rawUploadId) ? rawUploadId : ''
+  if (uploadId) {
+    ensureUploadProgressCleanup()
+    uploadProgressMap.set(uploadId, { received: 0, total: Math.max(0, Number(request.headers.get('content-length') || '0') || 0), done: false, updatedAt: Date.now() })
+  }
 
   const rawFilename = url.searchParams.get('filename') || 'file'
   const filename = sanitizeFbFilename(rawFilename)
@@ -609,6 +653,7 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
         while (!(await reader.read()).done) { /* drain */ }
       } catch { /* ignore */ }
     }
+    if (uploadId) uploadProgressMap.delete(uploadId)
     return json({ ok: false, error: '单个附件不能超过 20 MB' }, 413)
   }
   if (!request.body) return errorResponse(400, '请求体不能为空')
@@ -639,6 +684,13 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
     nodeStream.on('data', (chunk: Buffer) => {
       if (oversized) return
       total += chunk.length
+      if (uploadId) {
+        const cur = uploadProgressMap.get(uploadId) || { received: 0, total: contentLength || 0, done: false, updatedAt: Date.now() }
+        cur.received = total
+        cur.total = contentLength || cur.total
+        cur.updatedAt = Date.now()
+        uploadProgressMap.set(uploadId, cur)
+      }
       if (total > FB_FILE_MAX_BYTES) {
         oversized = true
         ws.destroy()
@@ -656,6 +708,7 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
         void (async () => {
           await cleanup()
           settled = true
+          if (uploadId) uploadProgressMap.delete(uploadId)
           resolve(json({ ok: false, error: '单个附件不能超过 20 MB' }, 413))
         })()
         return
@@ -675,6 +728,9 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
             created_at: new Date().toISOString(),
           }
           await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+          if (uploadId) {
+            uploadProgressMap.set(uploadId, { received: total, total: contentLength || total, done: true, updatedAt: Date.now() })
+          }
           resolve(json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200))
         })()
       })
@@ -682,6 +738,7 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
     nodeStream.on('error', (err: unknown) => {
       if (settled) return
       settled = true
+      if (uploadId) uploadProgressMap.delete(uploadId)
       ws.destroy()
       void cleanup().then(() => resolve(json({ ok: false, error: `读取文件流失败：${err instanceof Error ? err.message : String(err)}` }, 400)))
     })
@@ -2653,6 +2710,11 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   if (route === '/feedback/upload-raw') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return uploadFeedbackFileRaw(request, env)
+  }
+  if (route === '/feedback/upload-progress') {
+    if (method !== 'GET') return errorResponse(405, '方法不允许')
+    const progressId = new URL(request.url).searchParams.get('id') || ''
+    return getUploadProgress(progressId)
   }
   if (route.startsWith('/feedback/file/')) {
     if (method !== 'GET' && method !== 'HEAD') return errorResponse(405, '方法不允许')
