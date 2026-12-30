@@ -37,7 +37,7 @@ zenithliteaura.site {
 	# 反馈附件上传（base64 与二进制直传）：单独放宽到 32MB，优先于下方全局 8MB 限制
 	@feedback_upload {
 		method POST
-		path /Nexio-Next/api/feedback/upload /Nexio-Next/api/feedback/upload-raw /admin/api/nexio/feedback/upload
+		path /Nexio-Next/api/feedback/upload /Nexio-Next/api/feedback/upload-raw /Nexio-Next/api/feedback/upload-part /Nexio-Next/api/feedback/upload-complete /admin/api/nexio/feedback/upload
 	}
 	handle @feedback_upload {
 		request_body {

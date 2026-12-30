@@ -621,6 +621,237 @@ function UPLOAD_PROGRESS_MAP_GET(id: string): UploadProgressEntry | undefined {
   return UPLOAD_PROGRESS_RE.test(id) ? uploadProgressMap.get(id) : undefined
 }
 
+/* ---------------- 分片上传（upload-part / upload-complete） ---------------- */
+
+const PART_MAX_BYTES = 2 * 1024 * 1024
+const UPLOAD_ID_RE = /^upl_[A-Za-z0-9_]{6,64}$/
+
+function partsRoot(): string {
+  return `${fbUploadRoot()}/.parts`
+}
+
+/** 计算某 upload_id 下所有已完成 .part 文件的总字节数。 */
+async function sumUploadedPartsBytes(uploadId: string): Promise<number> {
+  const fs = await import('node:fs/promises')
+  const dir = `${partsRoot()}/${uploadId}`
+  let sum = 0
+  try {
+    const names = await fs.readdir(dir)
+    for (const n of names) {
+      if (!/^\d{5}\.part$/.test(n)) continue
+      const st = await fs.stat(`${dir}/${n}`).catch(() => null)
+      if (st?.isFile()) sum += st.size
+    }
+  } catch { /* 目录不存在返回 0 */ }
+  return sum
+}
+
+/** 清理超过 30 分钟未合并的孤儿分片目录（启动时立即跑一次，之后每 10 分钟一次）。 */
+async function cleanupStalePartDirs(): Promise<void> {
+  if (typeof process === 'undefined' || !process.versions?.node) return
+  try {
+    const fs = await import('node:fs/promises')
+    const root = partsRoot()
+    const entries = await fs.readdir(root).catch(() => [] as string[])
+    const now = Date.now()
+    for (const name of entries) {
+      if (!UPLOAD_ID_RE.test(name)) continue
+      const dir = `${root}/${name}`
+      try {
+        const names = await fs.readdir(dir)
+        let latest = (await fs.stat(dir)).mtimeMs
+        for (const f of names) {
+          const st = await fs.stat(`${dir}/${f}`).catch(() => null)
+          if (st && st.mtimeMs > latest) latest = st.mtimeMs
+        }
+        if (now - latest > 30 * 60 * 1000) {
+          await fs.rm(dir, { recursive: true, force: true })
+        }
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+let partCleanupTimerStarted = false
+function ensurePartCleanupTimer(): void {
+  if (partCleanupTimerStarted || typeof process === 'undefined' || !process.versions?.node) return
+  partCleanupTimerStarted = true
+  void cleanupStalePartDirs()
+  const timer = setInterval(() => { void cleanupStalePartDirs() }, 10 * 60 * 1000)
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref: () => void }).unref()
+  }
+}
+
+/** POST /feedback/upload-part?upload_id=...&part_index=...&total_parts=...&device_id=... */
+async function uploadFeedbackPart(request: Request, _env: Env): Promise<Response> {
+  ensurePartCleanupTimer()
+  const url = new URL(request.url)
+  const uploadId = url.searchParams.get('upload_id') || ''
+  if (!UPLOAD_ID_RE.test(uploadId)) return json({ ok: false, error: 'upload_id 格式不正确' }, 400, { 'cache-control': 'no-store' })
+  const partIndexRaw = url.searchParams.get('part_index') || ''
+  const totalPartsRaw = url.searchParams.get('total_parts') || ''
+  if (!/^\d+$/.test(partIndexRaw) || !/^\d+$/.test(totalPartsRaw)) {
+    return json({ ok: false, error: 'part_index / total_parts 必须是整数' }, 400, { 'cache-control': 'no-store' })
+  }
+  const partIndex = Number(partIndexRaw)
+  const totalParts = Number(totalPartsRaw)
+  if (totalParts < 1 || totalParts > 1000 || !Number.isInteger(totalParts)) {
+    return json({ ok: false, error: 'total_parts 必须在 1..1000 之间' }, 400, { 'cache-control': 'no-store' })
+  }
+  if (partIndex < 0 || partIndex >= totalParts || !Number.isInteger(partIndex)) {
+    return json({ ok: false, error: 'part_index 越界' }, 400, { 'cache-control': 'no-store' })
+  }
+  if (!request.body) return json({ ok: false, error: '请求体不能为空' }, 400, { 'cache-control': 'no-store' })
+
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    return json({ ok: false, error: '当前环境不支持分片存储' }, 501)
+  }
+  const fs = await import('node:fs/promises')
+  const { createWriteStream } = await import('node:fs')
+  const { Readable } = await import('node:stream')
+
+  const dir = `${partsRoot()}/${uploadId}`
+  const idxStr = String(partIndex).padStart(5, '0')
+  const finalPath = `${dir}/${idxStr}.part`
+  const tmpPath = `${dir}/${idxStr}.part.tmp-${randomToken(4)}`
+  await fs.mkdir(dir, { recursive: true, mode: 0o750 })
+
+  return await new Promise<Response>((resolve) => {
+    let size = 0
+    let oversized = false
+    let settled = false
+    const ws = createWriteStream(tmpPath, { mode: 0o640 })
+    const nodeStream = Readable.fromWeb(request.body as unknown as Parameters<typeof Readable.fromWeb>[0])
+    const cleanupTmp = async () => {
+      await fs.unlink(tmpPath).catch(() => {})
+    }
+    nodeStream.on('data', (chunk: Buffer) => {
+      if (oversized) return
+      size += chunk.length
+      if (size > PART_MAX_BYTES) {
+        oversized = true
+        ws.destroy()
+        return
+      }
+      if (!ws.write(chunk)) {
+        nodeStream.pause()
+        ws.once('drain', () => nodeStream.resume())
+      }
+    })
+    nodeStream.on('end', () => {
+      if (oversized) {
+        void (async () => {
+          await cleanupTmp()
+          settled = true
+          resolve(json({ ok: false, error: '分片过大' }, 413, { 'cache-control': 'no-store' }))
+        })()
+        return
+      }
+      ws.end(async () => {
+        if (settled) return
+        settled = true
+        try {
+          // 原子替换正式 .part：先删旧的再 rename（同 part_index 重传覆盖）
+          await fs.rename(tmpPath, finalPath)
+          const receivedTotal = await sumUploadedPartsBytes(uploadId)
+          resolve(json({ ok: true, part_index: partIndex, size, received_total: receivedTotal }, 200, { 'cache-control': 'no-store' }))
+        } catch (err) {
+          await cleanupTmp()
+          resolve(json({ ok: false, error: `分片保存失败：${err instanceof Error ? err.message : String(err)}` }, 500, { 'cache-control': 'no-store' }))
+        }
+      })
+    })
+    nodeStream.on('error', () => {
+      if (settled) return
+      settled = true
+      ws.destroy()
+      void cleanupTmp().then(() => resolve(json({ ok: false, error: '分片读取中断' }, 400, { 'cache-control': 'no-store' })))
+    })
+    ws.on('error', () => {
+      if (oversized || settled) return
+      settled = true
+      nodeStream.destroy()
+      void cleanupTmp().then(() => resolve(json({ ok: false, error: '分片写入失败' }, 500, { 'cache-control': 'no-store' })))
+    })
+  })
+}
+
+/** POST /feedback/upload-complete：合并全部分片为正式附件 */
+async function completeFeedbackParts(request: Request, env: Env): Promise<Response> {
+  ensurePartCleanupTimer()
+  const kv = env.ADMIN_KV
+  if (!kv) return errorResponse(503, '服务未配置')
+  const raw = await readJsonBody(request, 64 * 1024)
+  if (raw instanceof Response) return raw
+  if (!isObject(raw)) return errorResponse(400, '请求体必须是 JSON 对象')
+  const uploadId = typeof raw.upload_id === 'string' ? raw.upload_id : ''
+  if (!UPLOAD_ID_RE.test(uploadId)) return errorResponse(400, 'upload_id 格式不正确')
+  const deviceId = asString(raw.device_id, 80)
+  if (!deviceId) return errorResponse(400, 'device_id 不能为空')
+  const totalParts = Number(raw.total_parts)
+  if (!Number.isInteger(totalParts) || totalParts < 1 || totalParts > 1000) return errorResponse(400, 'total_parts 必须在 1..1000 之间')
+  const totalSize = Number(raw.total_size)
+  if (!Number.isFinite(totalSize) || !Number.isInteger(totalSize) || totalSize < 1 || totalSize > FB_FILE_MAX_BYTES) {
+    return errorResponse(400, 'total_size 必须在 1 到 20 MB 之间')
+  }
+
+  const fs = await import('node:fs/promises')
+  const dir = `${partsRoot()}/${uploadId}`
+  // 校验所有分片都存在（不删目录，方便客户端补传）
+  for (let i = 0; i < totalParts; i++) {
+    const p = `${dir}/${String(i).padStart(5, '0')}.part`
+    const st = await fs.stat(p).catch(() => null)
+    if (!st || !st.isFile()) {
+      return errorResponse(400, `缺少分片 part_index=${i}，请补传后重试`)
+    }
+  }
+  const actualTotal = await sumUploadedPartsBytes(uploadId)
+  if (actualTotal !== totalSize) {
+    return errorResponse(400, `分片总字节数（${actualTotal}）与 total_size（${totalSize}）不一致，请补传或重传分片`)
+  }
+
+  const filename = sanitizeFbFilename(raw.filename)
+  const rawFilename = typeof raw.filename === 'string' && raw.filename.trim() ? raw.filename.trim().split(/[\\/]/).pop()!.slice(0, 120) : filename
+  const mime = asString(raw.mime, 100) || 'application/octet-stream'
+  const id = `ff_${randomToken(14)}`
+  const outDir = `${fbUploadRoot()}/${id}`
+  const outPath = `${outDir}/${filename}`
+
+  try {
+    await fs.mkdir(outDir, { recursive: true, mode: 0o750 })
+    const { createWriteStream, createReadStream } = await import('node:fs')
+    const { pipeline } = await import('node:stream/promises')
+    // 逐个分片流式追加，不把整个文件读进内存
+    const outStream = createWriteStream(outPath, { flags: 'w', mode: 0o640 })
+    for (let i = 0; i < totalParts; i++) {
+      const p = `${dir}/${String(i).padStart(5, '0')}.part`
+      await pipeline(createReadStream(p), outStream, { end: false })
+    }
+    await new Promise<void>((resolve, reject) => {
+      outStream.end((err?: unknown) => (err ? reject(err) : resolve()))
+    })
+    // 删除临时分片目录
+    await fs.rm(dir, { recursive: true, force: true })
+  } catch (err) {
+    await fs.rm(outDir, { recursive: true, force: true }).catch(() => {})
+    return errorResponse(500, `合并分片失败：${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  const meta: FeedbackFileRecord = {
+    id,
+    device_id: deviceId,
+    filename: rawFilename,
+    safe_name: filename,
+    mime,
+    size: totalSize,
+    feedback_id: '',
+    created_at: new Date().toISOString(),
+  }
+  await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+  return json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200)
+}
+
 /** 二进制直传上传：直接流式写入磁盘，边读边计数，超 20 MB 立即中止并清理半成品文件。 */
 async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
@@ -2710,6 +2941,14 @@ export async function handleNexioApi(request: Request, env: Env): Promise<Respon
   if (route === '/feedback/upload-raw') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return uploadFeedbackFileRaw(request, env)
+  }
+  if (route === '/feedback/upload-part') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return uploadFeedbackPart(request, env)
+  }
+  if (route === '/feedback/upload-complete') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    return completeFeedbackParts(request, env)
   }
   if (route === '/feedback/upload-progress') {
     if (method !== 'GET') return errorResponse(405, '方法不允许')
