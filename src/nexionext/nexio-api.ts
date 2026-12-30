@@ -370,7 +370,8 @@ async function getShare(request: Request, env: Env): Promise<Response> {
 /* ------------------------------ 反馈 ------------------------------ */
 
 function fbUploadRoot(): string {
-  return (typeof process !== 'undefined' && process.env?.FB_UPLOAD_DIR) || '/srv/zenithliteaura/fb-uploads'
+  // 默认放在 systemd ReadWritePaths 已放行的 /var/lib/zenithliteaura 下（ProtectSystem=strict 不拦这里）
+  return (typeof process !== 'undefined' && process.env?.FB_UPLOAD_DIR) || '/var/lib/zenithliteaura/fb-uploads'
 }
 
 /** 清洗文件名：只保留 basename、去控制字符和路径分隔符，限长，避免路径穿越。 */
