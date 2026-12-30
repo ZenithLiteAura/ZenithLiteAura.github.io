@@ -570,6 +570,8 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
 
   let allRecords: FeedbackRow[] = []
   let lastUpdated: Record<string, { status: string; type: string; at: number }> = {}
+  // 默认全部收起，一次只展开一条反馈详情（手风琴模式）
+  let expandedId: string | null = null
 
   const paint = (): void => {
     const q = filterQuery.value.trim().toLowerCase()
@@ -584,6 +586,8 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
       }
       return true
     })
+    // 若当前展开项不在筛选结果中，重置为收起
+    if (expandedId && !filtered.some((r) => r.id === expandedId)) expandedId = null
     filterCount.textContent = `${filtered.length} / ${allRecords.length}`
 
     if (!filtered.length) {
@@ -740,21 +744,11 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
         const pendingBadge = record.pending_user_reply
           ? h('span', { class: 'admin-fb-pending-badge', text: '有新回复待处理' })
           : null
-        const article = h('article', { class: articleClass + (record.pending_user_reply ? ' has-user-reply' : ''), 'data-id': record.id }, [
-          h('div', { class: 'admin-nexio-top' }, [
-            h('div', { class: 'admin-nexio-titlewrap' }, [
-              h('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' }, [
-                h('strong', { text: record.title }),
-                ...(pendingBadge ? [pendingBadge] : []),
-              ]),
-              h('span', { class: 'admin-hint mono', text: `${d['admin.nexioId']} ${record.id} · ${d['admin.nexioCreated']} ${record.created_at}` }),
-              h('span', {
-                class: 'admin-nexio-email',
-                text: `${d['admin.nexioEmail']}：${record.email && record.email.trim() ? record.email.trim() : d['admin.nexioNoEmail']}`,
-              }),
-            ]),
-            h('span', { class: 'admin-nexio-status' }, [badge]),
-          ]),
+        const fileCount = Array.isArray(record.files) ? record.files.length : 0
+        const msgCount = Array.isArray(record.messages) ? record.messages.length : 0
+        const metaSummary = h('span', { class: 'admin-nexio-item__summary', text: `${formatDateTime(record.created_at).slice(5)} · ${record.status_label || record.status}${msgCount > 1 ? ` · ${msgCount}条对话` : ''}${fileCount ? ` · ${fileCount}附件` : ''}` })
+        const toggleBtn = h('button', { class: 'admin-nexio-item__toggle', type: 'button', 'aria-expanded': 'false', text: '展开' })
+        const detailsBox = h('div', { class: 'admin-nexio-item__details' }, [
           h('p', { class: 'admin-nexio-content', text: record.content }),
           threadBox,
           h('div', { class: 'admin-fb-reply-box' }, [
@@ -776,6 +770,51 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
             updatedBanner,
           ]),
         ])
+        const article = h('article', { class: articleClass + (record.pending_user_reply ? ' has-user-reply' : ''), 'data-id': record.id }, [
+          h('div', { class: 'admin-nexio-top' }, [
+            h('div', { class: 'admin-nexio-titlewrap' }, [
+              h('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' }, [
+                h('strong', { text: record.title }),
+                ...(pendingBadge ? [pendingBadge] : []),
+              ]),
+              metaSummary,
+              h('span', {
+                class: 'admin-nexio-email',
+                text: `${d['admin.nexioEmail']}：${record.email && record.email.trim() ? record.email.trim() : d['admin.nexioNoEmail']}`,
+              }),
+            ]),
+            h('div', { class: 'admin-nexio-item__right' }, [badge, toggleBtn]),
+          ]),
+          detailsBox,
+        ])
+
+        const applyExpanded = (open: boolean): void => {
+          article.classList.toggle('is-open', open)
+          detailsBox.style.display = open ? '' : 'none'
+          toggleBtn.textContent = open ? '收起' : '展开'
+          toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false')
+        }
+        applyExpanded(expandedId === record.id)
+
+        const toggleThis = (): void => {
+          const willOpen = expandedId !== record.id
+          expandedId = willOpen ? record.id : null
+          // 只更新现有 DOM 的展开状态，不重新 paint，避免收起时丢掉正在输入的草稿
+          for (const el of Array.from(list.querySelectorAll<HTMLElement>('.admin-nexio-item'))) {
+            const isTarget = el.getAttribute('data-id') === record.id
+            const open = willOpen && isTarget
+            el.classList.toggle('is-open', open)
+            const det = el.querySelector<HTMLElement>('.admin-nexio-item__details')
+            if (det) det.style.display = open ? '' : 'none'
+            const btn = el.querySelector<HTMLButtonElement>('.admin-nexio-item__toggle')
+            if (btn) {
+              btn.textContent = open ? '收起' : '展开'
+              btn.setAttribute('aria-expanded', open ? 'true' : 'false')
+            }
+          }
+        }
+        toggleBtn.addEventListener('click', toggleThis)
+        article.querySelector('.admin-nexio-titlewrap')?.addEventListener('click', toggleThis)
         badge.textContent = statusText(d, record.status, record.type, record.status_label)
         ;(badge as HTMLElement).dataset.status = record.status
         ;(badge as HTMLElement).dataset.type = record.type

@@ -498,6 +498,13 @@
 .admin-fb-file-link{ display:inline-block; padding:.3rem .6rem; border:1px solid var(--line); border-radius:6px; font-size:.78rem; color:var(--text-2); text-decoration:none }
 .admin-fb-file-link:hover{ color:var(--primary); border-color:var(--primary) }
 .admin-fb-reply-box{ display:flex; flex-direction:column; gap:.45rem; margin-bottom:1rem; padding:.75rem; border:1px dashed var(--line); border-radius:8px }
+.admin-nexio-item__details{ margin-top:.8rem }
+.admin-nexio-item__right{ display:flex; align-items:center; gap:.5rem; flex:none }
+.admin-nexio-item__summary{ font-size:.75rem; color:var(--text-2) }
+.admin-nexio-item__toggle{ appearance:none; border:1px solid var(--line); background:var(--card); color:var(--text-2); font-size:.76rem; padding:.32rem .75rem; border-radius:6px; cursor:pointer; white-space:nowrap }
+.admin-nexio-item__toggle:hover{ color:var(--primary); border-color:var(--primary) }
+.admin-nexio-item.is-open .admin-nexio-item__toggle{ color:var(--primary); border-color:var(--primary) }
+.admin-nexio-item .admin-nexio-titlewrap{ cursor:pointer }
 .admin-update-manual{
   margin-top: 1rem; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: 4px;
 }
