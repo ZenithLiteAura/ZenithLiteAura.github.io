@@ -2914,6 +2914,27 @@ export async function handleNexioAdmin(request: Request, env: Env, subroute: str
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return adminFeedbackUpdate(request, env)
   }
+  if (subroute === 'feedback/read') {
+    if (method !== 'POST') return errorResponse(405, '方法不允许')
+    const raw = await readJsonBody(request, 16 * 1024)
+    if (raw instanceof Response) return raw
+    const fid = isObject(raw) ? asString(raw.id, 80) : ''
+    const kv = env.ADMIN_KV
+    if (!fid || !kv) return errorResponse(400, '缺少反馈编号')
+    const key = `nexio-next:fb:${fid}`
+    const stored = await kv.get(key)
+    if (!stored) return errorResponse(404, '反馈不存在')
+    try {
+      const record = JSON.parse(stored) as FeedbackRecord
+      if (record.pending_user_reply) {
+        record.pending_user_reply = false
+        await kv.put(key, JSON.stringify(record))
+      }
+      return json({ ok: true, pending_user_reply: false })
+    } catch {
+      return errorResponse(500, '反馈记录损坏')
+    }
+  }
   if (subroute === 'feedback/delete') {
     if (method !== 'POST') return errorResponse(405, '方法不允许')
     return adminFeedbackDelete(request, env)

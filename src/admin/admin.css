@@ -524,7 +524,25 @@
 .admin-nexio-item__toggle{ appearance:none; border:1px solid var(--line); background:var(--card); color:var(--text-2); font-size:.76rem; padding:.32rem .75rem; border-radius:6px; cursor:pointer; white-space:nowrap }
 .admin-nexio-item__toggle:hover{ color:var(--primary); border-color:var(--primary) }
 .admin-nexio-item.is-open .admin-nexio-item__toggle{ color:var(--primary); border-color:var(--primary) }
-.admin-nexio-item .admin-nexio-titlewrap{ cursor:pointer }
+.admin-nexio-item{ cursor:pointer }
+.admin-nexio-item__details{ cursor:default }
+.admin-nexio-item .admin-nexio-top{ display:flex !important; flex-direction:row; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:nowrap !important }
+.admin-nexio-item .admin-nexio-titlewrap{ flex:1 1 auto; min-width:0; cursor:pointer; user-select:none }
+.admin-nexio-item .admin-nexio-item__right{ flex:none; margin-left:auto; display:flex; align-items:center; gap:.5rem; flex-wrap:nowrap }
+.admin-fb-status-bar{ display:flex; flex-direction:row-reverse; align-items:flex-end; justify-content:space-between; gap:1rem; flex-wrap:wrap; margin-top:.75rem }
+.admin-fb-status-bar__right{ display:flex; align-items:flex-end; justify-content:flex-end; gap:.6rem; flex-wrap:wrap; flex:1 1 auto }
+.admin-fb-status-bar__right .admin-field{ margin:0 }
+.admin-fb-status-bar__right .admin-select{ min-width:150px }
+.admin-fb-status-bar .btn{ flex:none !important; width:auto !important }
+.admin-fb-status-bar > .btn--ghost{ order:0; min-width:64px; padding:0 .7rem !important; font-size:.8rem; height:34px !important; color:var(--text-3) }
+.admin-fb-status-bar__right .btn--primary{ min-width:148px; padding:0 1.25rem !important; font-size:.92rem }
+@media (max-width:640px){
+  .admin-fb-status-bar{ flex-direction:column-reverse; align-items:stretch }
+  .admin-fb-status-bar__right{ display:flex; width:100% }
+  .admin-fb-status-bar__right .admin-field{ flex:1 1 120px }
+  .admin-fb-status-bar__right .btn--primary{ flex:1 1 auto }
+  .admin-fb-status-bar > .btn--ghost{ align-self:flex-start }
+}
 .admin-update-manual{
   margin-top: 1rem; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: 4px;
 }

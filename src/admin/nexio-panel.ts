@@ -791,11 +791,10 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
         const updatedBanner = h('span', { class: 'admin-nexio-updated' + (freshNotice ? ' is-visible' : ''), role: 'status', text: freshNotice ? `${d['admin.nexioUpdated']} ${statusText(d, remember.status, remember.type)}` : d['admin.nexioUpdated'] })
         const articleClass = 'admin-block admin-nexio-item' + (freshNotice ? ' is-updated' : '')
         const badge = h('span', { class: 'admin-nexio-badge', text: '' })
+        const pendingBadge: HTMLElement = h('span', { class: 'admin-fb-pending-badge', text: '有新回复待处理' })
+        pendingBadge.style.display = record.pending_user_reply ? '' : 'none'
 
         // 每个卡片单独的状态提示，刷新列表后仍可见
-        const pendingBadge = record.pending_user_reply
-          ? h('span', { class: 'admin-fb-pending-badge', text: '有新回复待处理' })
-          : null
         const fileCount = Array.isArray(record.files) ? record.files.length : 0
         const msgCount = Array.isArray(record.messages) ? record.messages.length : 0
         const metaSummary = h('span', { class: 'admin-nexio-item__summary', text: `${formatDateTime(record.created_at).slice(5)} · ${record.status_label || record.status}${msgCount > 1 ? ` · ${msgCount}条对话` : ''}${fileCount ? ` · ${fileCount}附件` : ''}` })
@@ -813,16 +812,18 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
             uploadList,
             h('div', { class: 'admin-fb-reply-box__footer' }, [replyStatus, replyBtn]),
           ]),
+          h('div', { class: 'admin-fb-status-bar' }, [
+            remove,
+            h('div', { class: 'admin-fb-status-bar__right' }, [
+              field(d['admin.nexioStatusLabel'], select),
+              update,
+              updatedBanner,
+            ]),
+          ]),
           field(d['admin.nexioSummary'] + '（支持换行）', summary),
           h('div', { class: 'admin-grid' }, [
             field(d['admin.nexioVersion'], version),
             field(d['admin.nexioToRoadmap'], h('label', { class: 'admin-check' }, [publicBox, h('span', { text: d['admin.nexioToRoadmap'] })])),
-          ]),
-          h('div', { class: 'admin-actions admin-nexio-actions' }, [
-            field(d['admin.nexioStatusLabel'], select),
-            update,
-            remove,
-            updatedBanner,
           ]),
         ])
         const article = h('article', { class: articleClass + (record.pending_user_reply ? ' has-user-reply' : ''), 'data-id': record.id }, [
@@ -830,7 +831,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
             h('div', { class: 'admin-nexio-titlewrap' }, [
               h('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' }, [
                 h('strong', { text: record.title }),
-                ...(pendingBadge ? [pendingBadge] : []),
+                pendingBadge,
               ]),
               metaSummary,
               h('span', {
@@ -854,6 +855,17 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
         const toggleThis = (): void => {
           const willOpen = expandedId !== record.id
           expandedId = willOpen ? record.id : null
+          // 展开即视为已读：立即去掉「有新回复待处理」徽章并在服务端清除 pending_user_reply
+          if (willOpen && record.pending_user_reply) {
+            record.pending_user_reply = false
+            article.classList.remove('has-user-reply')
+            pendingBadge.style.display = 'none'
+            void fetch(`${NEXIO_ADMIN_API}/feedback/read`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: record.id }),
+            }).catch(() => {})
+          }
           // 只更新现有 DOM 的展开状态，不重新 paint，避免收起时丢掉正在输入的草稿
           for (const el of Array.from(list.querySelectorAll<HTMLElement>('.admin-nexio-item'))) {
             const isTarget = el.getAttribute('data-id') === record.id
@@ -869,7 +881,17 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           }
         }
         toggleBtn.addEventListener('click', toggleThis)
-        article.querySelector('.admin-nexio-titlewrap')?.addEventListener('click', toggleThis)
+        // 点击整张卡片头/折叠态任意位置都可展开（展开态详情区内的输入框/按钮不触发收起）
+        article.querySelector('.admin-nexio-top')?.addEventListener('click', (ev) => {
+          ev.stopPropagation()
+          toggleThis()
+        })
+        article.addEventListener('click', (ev) => {
+          const target = ev.target as HTMLElement | null
+          if (!target) return
+          if (target.closest('button, input, select, textarea, label, a, .admin-fb-reply-box, .admin-fb-summary-input')) return
+          if (detailsBox.style.display === 'none') toggleThis()
+        })
         badge.textContent = statusText(d, record.status, record.type, record.status_label)
         ;(badge as HTMLElement).dataset.status = record.status
         ;(badge as HTMLElement).dataset.type = record.type
