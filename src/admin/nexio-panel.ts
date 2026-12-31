@@ -815,8 +815,8 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           h('div', { class: 'admin-fb-status-bar' }, [
             h('div', { class: 'admin-fb-status-bar__right' }, [
               select,
-              update,
               remove,
+              update,
             ]),
             updatedBanner,
           ]),
