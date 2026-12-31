@@ -22,6 +22,8 @@ const FB_FILE_MAX_BYTES = 20 * 1024 * 1024
 const FB_TOTAL_MAX_BYTES = 100 * 1024 * 1024
 const FB_UPLOAD_BODY_LIMIT = 30 * 1024 * 1024
 const FB_FILE_META_PREFIX = 'nexio-next:fbfile:'
+const FB_UPLOAD_DONE_PREFIX = 'nexio-next:fbupldone:'
+const FB_UPLOAD_DONE_TTL_SECONDS = 24 * 60 * 60
 const MAX_EMAIL = 120
 const MAX_SCHOOL = 64
 const MAX_SCRIPT = 512 * 1024
@@ -712,12 +714,25 @@ async function cleanupOrphanAttachments(kv: NonNullable<Env['ADMIN_KV']>): Promi
     const entries = await fs.readdir(root).catch(() => [] as string[])
     const now = Date.now()
     const referenced = new Set<string>()
-    const allRaw = await readRecordsByPrefix<FeedbackRecord>(kv, 'nexio-next:fb:')
-    for (const rec of allRaw) {
-      for (const m of rec.messages || []) {
-        for (const f of m.files || []) if (f?.id) referenced.add(f.id)
+    const existingFeedbackIds = new Set<string>()
+    const parseableFeedbackIds = new Set<string>()
+    const fbKeys = await listKvKeys(kv, 'nexio-next:fb:')
+    for (const key of [...new Set(fbKeys)]) {
+      const fid = key.slice('nexio-next:fb:'.length)
+      if (!fid) continue
+      existingFeedbackIds.add(fid)
+      const rawFb = await kv.get(key)
+      if (!rawFb) continue
+      try {
+        const rec = JSON.parse(rawFb) as FeedbackRecord
+        parseableFeedbackIds.add(fid)
+        for (const m of rec.messages || []) {
+          for (const f of m.files || []) if (f?.id) referenced.add(f.id)
+        }
+        for (const f of rec.files || []) if (f?.id) referenced.add(f.id)
+      } catch {
+        /* 反馈记录损坏：无法判断引用，下面保守保留其名下附件 */
       }
-      for (const f of rec.files || []) if (f?.id) referenced.add(f.id)
     }
     for (const name of entries) {
       if (name === '.parts' || !name.startsWith('ff_')) continue
@@ -731,8 +746,9 @@ async function cleanupOrphanAttachments(kv: NonNullable<Env['ADMIN_KV']>): Promi
       if (rawMeta) {
         try {
           const meta = JSON.parse(rawMeta) as FeedbackFileRecord
-          // 已归属某条反馈的附件不在此处清理（由反馈删除流程负责）
-          if (meta.feedback_id) continue
+          // 反馈记录仍存在但 JSON 损坏无法判断引用时保守保留，避免误删；
+          // 反馈记录存在且可解析但未引用该文件，或 feedback_id 指向的反馈已不存在 → 按孤儿回收
+          if (meta.feedback_id && existingFeedbackIds.has(meta.feedback_id) && !parseableFeedbackIds.has(meta.feedback_id)) continue
         } catch { /* 元数据损坏按孤儿清理 */ }
       }
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
@@ -875,9 +891,28 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
   if (!UPLOAD_ID_RE.test(uploadId)) return errorResponse(400, 'upload_id 格式不正确')
   const deviceId = asString(raw.device_id, 80)
   if (!deviceId) return errorResponse(400, 'device_id 不能为空')
+  const totalSize = Number(raw.total_size)
+  // 幂等：同一 upload_id 在 24h 内已合并成功过，直接返回首次结果（分片目录已删也不报错）；参数不一致返回 400
+  if (Number.isFinite(totalSize) && Number.isInteger(totalSize) && totalSize >= 1 && totalSize <= FB_FILE_MAX_BYTES) {
+    const doneRaw = await kv.get(`${FB_UPLOAD_DONE_PREFIX}${uploadId}`)
+    if (doneRaw) {
+      let done: JsonObject | null = null
+      try {
+        const parsedDone = JSON.parse(doneRaw) as unknown
+        if (isObject(parsedDone)) done = parsedDone
+      } catch { /* 幂等记录损坏：忽略，走正常合并流程 */ }
+      if (done) {
+        if (done.device_id !== deviceId || Number(done.total_size) !== totalSize) {
+          return errorResponse(400, 'upload_id 已被使用，device_id 或 total_size 与首次合并不一致')
+        }
+        if (isObject(done.file) && typeof done.file.id === 'string' && typeof done.file.url === 'string') {
+          return json({ ok: true, file: done.file, idempotent: true }, 200, { 'cache-control': 'no-store' })
+        }
+      }
+    }
+  }
   const totalParts = Number(raw.total_parts)
   if (!Number.isInteger(totalParts) || totalParts < 1 || totalParts > 1000) return errorResponse(400, 'total_parts 必须在 1..1000 之间')
-  const totalSize = Number(raw.total_size)
   if (!Number.isFinite(totalSize) || !Number.isInteger(totalSize) || totalSize < 1 || totalSize > FB_FILE_MAX_BYTES) {
     return errorResponse(400, 'total_size 必须在 1 到 20 MB 之间')
   }
@@ -968,9 +1003,17 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
     await rollbackParts()
     return errorResponse(500, `保存附件元数据失败：${err instanceof Error ? err.message : String(err)}`)
   }
+  const filePublic = fbFilePublicMeta(meta, requestPublicOrigin(request))
+  try {
+    await kv.put(
+      `${FB_UPLOAD_DONE_PREFIX}${uploadId}`,
+      JSON.stringify({ device_id: deviceId, file: filePublic, total_size: totalSize }),
+      { expirationTtl: FB_UPLOAD_DONE_TTL_SECONDS },
+    )
+  } catch { /* 幂等记录写入失败不影响本次合并成功结果 */ }
   // 删除合并中的临时分片目录（失败不影响已合并结果，孤儿目录由定时清理兜底）
   await fs.rm(mergingDir, { recursive: true, force: true }).catch(() => {})
-  return json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200)
+  return json({ ok: true, file: filePublic }, 200)
 }
 
 /** 二进制直传上传：直接流式写入磁盘，边读边计数，超 20 MB 立即中止并清理半成品文件。 */
@@ -1389,8 +1432,23 @@ async function mineFeedback(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
   const deviceId = validateDeviceId(url.searchParams.get('device_id'))
   if (!deviceId) return errorResponse(400, 'device_id 格式不正确')
+  const origin = requestPublicOrigin(request)
+  // 可选 id：精确返回该 device_id 名下这一条反馈（0 或 1 条，找不到返回 200 空数组，不返回 404）
+  const idFilter = (url.searchParams.get('id') ?? '').trim()
+  if (idFilter) {
+    if (!/^fb_[A-Za-z0-9_-]{1,80}$/.test(idFilter)) return json({ ok: true, records: [] })
+    const raw = await kv.get(`nexio-next:fb:${idFilter}`)
+    if (!raw) return json({ ok: true, records: [] })
+    try {
+      const record = JSON.parse(raw) as FeedbackRecord
+      if (!record || record.id !== idFilter || record.device_id !== deviceId) return json({ ok: true, records: [] })
+      return json({ ok: true, records: [feedbackPublic(record, true, origin)] })
+    } catch {
+      return json({ ok: true, records: [] })
+    }
+  }
   const email = (url.searchParams.get('email') ?? '').trim().toLowerCase()
-  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 100))
+  const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100))
 
   const allRecords = await readRecordsByPrefix<FeedbackRecord>(kv, 'nexio-next:fb:')
   const records: FeedbackRecord[] = []
@@ -1400,8 +1458,7 @@ async function mineFeedback(request: Request, env: Env): Promise<Response> {
     if (record.device_id === deviceId || (email && recEmail === email)) records.push(record)
   }
   records.sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))
-  const origin = requestPublicOrigin(request)
-  return json({ records: records.slice(0, limit).map((r) => feedbackPublic(r, true, origin)) })
+  return json({ ok: true, records: records.slice(0, limit).map((r) => feedbackPublic(r, true, origin)) })
 }
 
 async function replyFeedback(request: Request, env: Env): Promise<Response> {
