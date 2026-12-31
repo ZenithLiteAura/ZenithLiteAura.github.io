@@ -60,6 +60,7 @@ const FEEDBACK_UPLOAD_PATH = '/Nexio-Next/api/feedback/upload'
 const ADMIN_FEEDBACK_UPLOAD_PATH = '/admin/api/nexio/feedback/upload'
 const FEEDBACK_UPLOAD_BODY_LIMIT = 30 * 1024 * 1024
 const FEEDBACK_RAW_UPLOAD_PATH = '/Nexio-Next/api/feedback/upload-raw'
+const FEEDBACK_PART_UPLOAD_PATH = '/Nexio-Next/api/feedback/upload-part'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -105,6 +106,10 @@ const env = {
   CAPD_ENDPOINT: process.env.CAPD_ENDPOINT,
   CAPD_SECRET: process.env.CAPD_SECRET,
 }
+
+// Node 宿主启动即运行孤儿分片清理（每 10 分钟一次）与孤儿附件清理（每小时一次）
+const { initNexioMaintenance } = await load('src/nexionext/nexio-api.ts')
+initNexioMaintenance(env)
 
 /* ------------------------------ 静态资源 ------------------------------ */
 
@@ -384,9 +389,10 @@ const server = createServer((req, res) => {
       }
 
       const needsBody = method !== 'GET' && method !== 'HEAD'
-      const isRawFeedbackUpload = method === 'POST' && pathname === FEEDBACK_RAW_UPLOAD_PATH
+      const isRawFeedbackUpload =
+        method === 'POST' && (pathname === FEEDBACK_RAW_UPLOAD_PATH || pathname === FEEDBACK_PART_UPLOAD_PATH)
       if (isRawFeedbackUpload) {
-        // upload-raw 走流式，直接传原始 req 给 handler（由 handler 边读边写盘并限制 20 MB），不在这里缓冲
+        // upload-raw / upload-part 走流式，直接传原始 req 给 handler（由 handler 边读边写盘并限制大小），不在这里缓冲
         const response = await route(req, res, pathname, url.search, req)
         if (response) {
           await writeResponse(res, response)

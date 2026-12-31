@@ -481,6 +481,7 @@ async function attachFilesForFeedback(
   if (!Array.isArray(rawFiles)) return errorResponse(400, 'files 必须是数组')
   if (rawFiles.length > 20) return errorResponse(400, '单次最多上传 20 个附件')
   const resolved: FeedbackFileMeta[] = []
+  const resolvedIds = new Set<string>()
   for (const item of rawFiles) {
     const fid = typeof item === 'string' ? item : isObject(item) ? asString(item.id, 80) : ''
     if (!fid || !/^ff_[A-Za-z0-9_-]+$/.test(fid)) return errorResponse(400, '附件 id 格式不正确')
@@ -503,7 +504,10 @@ async function attachFilesForFeedback(
       return errorResponse(413, '单个附件不能超过 20 MB')
     }
     // 若文件还在磁盘上，按实际文件大小为准
-    resolved.push(fbFilePublicMeta(rec, origin))
+    if (!resolvedIds.has(rec.id)) {
+      resolvedIds.add(rec.id)
+      resolved.push(fbFilePublicMeta(rec, origin))
+    }
   }
   const allCurrent = [...existingFiles]
   const currentIds = new Set(existingFiles.map((f) => f.id))
@@ -568,6 +572,7 @@ async function cleanupFeedbackFiles(kv: NonNullable<Env['ADMIN_KV']>, feedbackId
     try {
       const entries = await fs.readdir(fbUploadRoot())
       for (const name of entries) {
+        if (name === '.parts') continue
         if (referencedElsewhere.has(name)) continue
         if (await kv.get(`${FB_FILE_META_PREFIX}${name}`)) continue
         const dir = `${fbUploadRoot()}/${name}`
@@ -646,6 +651,21 @@ async function sumUploadedPartsBytes(uploadId: string): Promise<number> {
   return sum
 }
 
+/** 只统计 0..totalParts-1 这些已完成分片的总字节数（目录里多余的 .part 不参与合并）。 */
+async function sumPartsRange(uploadId: string, totalParts: number): Promise<number> {
+  const fs = await import('node:fs/promises')
+  const dir = `${partsRoot()}/${uploadId}`
+  let sum = 0
+  for (let i = 0; i < totalParts; i++) {
+    const st = await fs.stat(`${dir}/${String(i).padStart(5, '0')}.part`).catch(() => null)
+    if (st?.isFile()) sum += st.size
+  }
+  return sum
+}
+
+/** 分片目录名：正常上传目录或合并中的临时目录（upl_xxx.merging-xxxxxx）。 */
+const PART_DIR_RE = /^upl_[A-Za-z0-9_]{6,64}(?:\.merging-[A-Za-z0-9_-]{4,24})?$/
+
 /** 清理超过 30 分钟未合并的孤儿分片目录（启动时立即跑一次，之后每 10 分钟一次）。 */
 async function cleanupStalePartDirs(): Promise<void> {
   if (typeof process === 'undefined' || !process.versions?.node) return
@@ -655,7 +675,7 @@ async function cleanupStalePartDirs(): Promise<void> {
     const entries = await fs.readdir(root).catch(() => [] as string[])
     const now = Date.now()
     for (const name of entries) {
-      if (!UPLOAD_ID_RE.test(name)) continue
+      if (!PART_DIR_RE.test(name)) continue
       const dir = `${root}/${name}`
       try {
         const names = await fs.readdir(dir)
@@ -683,9 +703,65 @@ function ensurePartCleanupTimer(): void {
   }
 }
 
-/** POST /feedback/upload-part?upload_id=...&part_index=...&total_parts=...&device_id=... */
-async function uploadFeedbackPart(request: Request, _env: Env): Promise<Response> {
+/** 清理超过 24 小时仍未挂载到任何反馈的孤儿附件目录与元数据（避免用户传了附件不提交长期占磁盘）。 */
+async function cleanupOrphanAttachments(kv: NonNullable<Env['ADMIN_KV']>): Promise<void> {
+  if (typeof process === 'undefined' || !process.versions?.node) return
+  try {
+    const fs = await import('node:fs/promises')
+    const root = fbUploadRoot()
+    const entries = await fs.readdir(root).catch(() => [] as string[])
+    const now = Date.now()
+    const referenced = new Set<string>()
+    const allRaw = await readRecordsByPrefix<FeedbackRecord>(kv, 'nexio-next:fb:')
+    for (const rec of allRaw) {
+      for (const m of rec.messages || []) {
+        for (const f of m.files || []) if (f?.id) referenced.add(f.id)
+      }
+      for (const f of rec.files || []) if (f?.id) referenced.add(f.id)
+    }
+    for (const name of entries) {
+      if (name === '.parts' || !name.startsWith('ff_')) continue
+      if (referenced.has(name)) continue
+      const dir = `${root}/${name}`
+      const st = await fs.stat(dir).catch(() => null)
+      if (!st || !st.isDirectory()) continue
+      if (now - st.mtimeMs <= 24 * 3600 * 1000) continue
+      const metaKey = `${FB_FILE_META_PREFIX}${name}`
+      const rawMeta = await kv.get(metaKey).catch(() => null)
+      if (rawMeta) {
+        try {
+          const meta = JSON.parse(rawMeta) as FeedbackFileRecord
+          // 已归属某条反馈的附件不在此处清理（由反馈删除流程负责）
+          if (meta.feedback_id) continue
+        } catch { /* 元数据损坏按孤儿清理 */ }
+      }
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
+      if (rawMeta) await kv.delete(metaKey).catch(() => {})
+    }
+  } catch { /* ignore */ }
+}
+
+/** Node 宿主启动时调用：立即跑一次孤儿分片/附件清理，并启动周期清理定时器（Worker 环境为空操作）。 */
+export function initNexioMaintenance(env?: Env): void {
   ensurePartCleanupTimer()
+  ensureUploadProgressCleanup()
+  const kv = env?.ADMIN_KV
+  if (kv) {
+    void cleanupOrphanAttachments(kv)
+    const timer = setInterval(() => { void cleanupOrphanAttachments(kv) }, 60 * 60 * 1000)
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      (timer as { unref: () => void }).unref()
+    }
+  }
+}
+
+/** POST /feedback/upload-part?upload_id=...&part_index=...&total_parts=...&device_id=... */
+async function uploadFeedbackPart(request: Request, env: Env): Promise<Response> {
+  ensurePartCleanupTimer()
+  const kv = env.ADMIN_KV
+  if (!kv) return json({ ok: false, error: '服务未配置' }, 503, { 'cache-control': 'no-store' })
+  const limited = await rateLimit(kv, 'feedback-upload-part', clientIp(request), 1500, 600)
+  if (limited) return limited
   const url = new URL(request.url)
   const uploadId = url.searchParams.get('upload_id') || ''
   if (!UPLOAD_ID_RE.test(uploadId)) return json({ ok: false, error: 'upload_id 格式不正确' }, 400, { 'cache-control': 'no-store' })
@@ -720,6 +796,7 @@ async function uploadFeedbackPart(request: Request, _env: Env): Promise<Response
   return await new Promise<Response>((resolve) => {
     let size = 0
     let oversized = false
+    let limitError = '分片过大'
     let settled = false
     const ws = createWriteStream(tmpPath, { mode: 0o640 })
     const nodeStream = Readable.fromWeb(request.body as unknown as Parameters<typeof Readable.fromWeb>[0])
@@ -731,6 +808,7 @@ async function uploadFeedbackPart(request: Request, _env: Env): Promise<Response
       size += chunk.length
       if (size > PART_MAX_BYTES) {
         oversized = true
+        limitError = '分片过大'
         ws.destroy()
         return
       }
@@ -744,7 +822,7 @@ async function uploadFeedbackPart(request: Request, _env: Env): Promise<Response
         void (async () => {
           await cleanupTmp()
           settled = true
-          resolve(json({ ok: false, error: '分片过大' }, 413, { 'cache-control': 'no-store' }))
+          resolve(json({ ok: false, error: limitError }, 413, { 'cache-control': 'no-store' }))
         })()
         return
       }
@@ -752,10 +830,18 @@ async function uploadFeedbackPart(request: Request, _env: Env): Promise<Response
         if (settled) return
         settled = true
         try {
-          // 原子替换正式 .part：先删旧的再 rename（同 part_index 重传覆盖）
+          // 单个 upload_id 累计上限 20 MB：重传同一 part_index 时先扣除旧片，避免重复计数误伤
+          const existingTotal = await sumUploadedPartsBytes(uploadId)
+          const oldPartSize = await fs.stat(finalPath).then((st) => (st.isFile() ? st.size : 0)).catch(() => 0)
+          const newTotal = existingTotal - oldPartSize + size
+          if (newTotal > FB_FILE_MAX_BYTES) {
+            await cleanupTmp()
+            resolve(json({ ok: false, error: '分片累计大小超过 20 MB' }, 413, { 'cache-control': 'no-store' }))
+            return
+          }
+          // 原子替换正式 .part：rename 直接覆盖旧文件（同 part_index 重传覆盖）
           await fs.rename(tmpPath, finalPath)
-          const receivedTotal = await sumUploadedPartsBytes(uploadId)
-          resolve(json({ ok: true, part_index: partIndex, size, received_total: receivedTotal }, 200, { 'cache-control': 'no-store' }))
+          resolve(json({ ok: true, part_index: partIndex, size, received_total: newTotal }, 200, { 'cache-control': 'no-store' }))
         } catch (err) {
           await cleanupTmp()
           resolve(json({ ok: false, error: `分片保存失败：${err instanceof Error ? err.message : String(err)}` }, 500, { 'cache-control': 'no-store' }))
@@ -806,9 +892,18 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
       return errorResponse(400, `缺少分片 part_index=${i}，请补传后重试`)
     }
   }
-  const actualTotal = await sumUploadedPartsBytes(uploadId)
+  // 只统计 0..total_parts-1 的分片；目录里多余的分片不参与合并，避免大小校验被绕过。
+  const actualTotal = await sumPartsRange(uploadId, totalParts)
   if (actualTotal !== totalSize) {
     return errorResponse(400, `分片总字节数（${actualTotal}）与 total_size（${totalSize}）不一致，请补传或重传分片`)
+  }
+
+  // 原子占用分片目录：并发或重复调用 upload-complete 时只有一个请求能 rename 成功。
+  const mergingDir = `${dir}.merging-${randomToken(6)}`
+  try {
+    await fs.rename(dir, mergingDir)
+  } catch {
+    return errorResponse(400, '分片不存在或正在合并，请稍后重试或重新上传')
   }
 
   const filename = sanitizeFbFilename(raw.filename)
@@ -818,15 +913,20 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
   const outDir = `${fbUploadRoot()}/${id}`
   const outPath = `${outDir}/${filename}`
 
+  const rollbackParts = async (): Promise<void> => {
+    await fs.rm(outDir, { recursive: true, force: true }).catch(() => {})
+    await fs.rename(mergingDir, dir).catch(() => {})
+  }
+
   try {
     await fs.mkdir(outDir, { recursive: true, mode: 0o750 })
     // 用文件句柄 + 256KB 固定缓冲逐个分片顺序复制：流式不占内存，无 WriteStream 监听器堆积
     const outHandle = await fs.open(outPath, 'w', 0o640)
+    let offset = 0
     try {
       const buf = Buffer.allocUnsafe(256 * 1024)
-      let offset = 0
       for (let i = 0; i < totalParts; i++) {
-        const p = `${dir}/${String(i).padStart(5, '0')}.part`
+        const p = `${mergingDir}/${String(i).padStart(5, '0')}.part`
         const inHandle = await fs.open(p, 'r')
         try {
           while (true) {
@@ -842,10 +942,13 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
     } finally {
       await outHandle.close()
     }
-    // 删除临时分片目录
-    await fs.rm(dir, { recursive: true, force: true })
+    if (offset !== totalSize) {
+      // 合并出的字节数与声明不一致（极端情况下分片被并发改动）：回滚分片目录让客户端可重试
+      await rollbackParts()
+      return errorResponse(400, `分片合并结果（${offset}）与 total_size（${totalSize}）不一致，请重试`)
+    }
   } catch (err) {
-    await fs.rm(outDir, { recursive: true, force: true }).catch(() => {})
+    await rollbackParts()
     return errorResponse(500, `合并分片失败：${err instanceof Error ? err.message : String(err)}`)
   }
 
@@ -859,7 +962,14 @@ async function completeFeedbackParts(request: Request, env: Env): Promise<Respon
     feedback_id: '',
     created_at: new Date().toISOString(),
   }
-  await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+  try {
+    await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+  } catch (err) {
+    await rollbackParts()
+    return errorResponse(500, `保存附件元数据失败：${err instanceof Error ? err.message : String(err)}`)
+  }
+  // 删除合并中的临时分片目录（失败不影响已合并结果，孤儿目录由定时清理兜底）
+  await fs.rm(mergingDir, { recursive: true, force: true }).catch(() => {})
   return json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200)
 }
 
@@ -959,21 +1069,27 @@ async function uploadFeedbackFileRaw(request: Request, env: Env): Promise<Respon
         void (async () => {
           if (settled) return
           settled = true
-          const meta: FeedbackFileRecord = {
-            id,
-            device_id: deviceId,
-            filename: displayName,
-            safe_name: filename,
-            mime,
-            size: total,
-            feedback_id: '',
-            created_at: new Date().toISOString(),
+          try {
+            const meta: FeedbackFileRecord = {
+              id,
+              device_id: deviceId,
+              filename: displayName,
+              safe_name: filename,
+              mime,
+              size: total,
+              feedback_id: '',
+              created_at: new Date().toISOString(),
+            }
+            await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
+            if (uploadId) {
+              uploadProgressMap.set(uploadId, { received: total, total: contentLength || total, done: true, updatedAt: Date.now() })
+            }
+            resolve(json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200))
+          } catch (err) {
+            await cleanup().catch(() => {})
+            if (uploadId) uploadProgressMap.delete(uploadId)
+            resolve(json({ ok: false, error: `保存附件失败：${err instanceof Error ? err.message : String(err)}` }, 500))
           }
-          await kv.put(`${FB_FILE_META_PREFIX}${id}`, JSON.stringify(meta))
-          if (uploadId) {
-            uploadProgressMap.set(uploadId, { received: total, total: contentLength || total, done: true, updatedAt: Date.now() })
-          }
-          resolve(json({ ok: true, file: fbFilePublicMeta(meta, requestPublicOrigin(request)) }, 200))
         })()
       })
     })
@@ -1072,7 +1188,8 @@ async function downloadFeedbackFile(request: Request, env: Env, fileId: string):
     const info = await fs.stat(path)
     if (!info.isFile()) return errorResponse(404, '文件不存在')
     const mime = meta.mime || 'application/octet-stream'
-    const isImage = mime.startsWith('image/')
+    // 只有安全位图才 inline 预览；SVG/HTML 等可执行脚本的类型一律按附件下载，避免同源 XSS
+    const isImage = /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(mime)
     const encodedName = encodeURIComponent(meta.filename || meta.safe_name).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
     const headers: Record<string, string> = {
       'content-type': mime,
@@ -2634,7 +2751,7 @@ async function buildStatsSummary(env: Env, now = Date.now()): Promise<Response> 
 
 /* ------------------------------ 管理端（复用站点后台会话） ------------------------------ */
 
-async function adminRecords(env: Env, kind: string): Promise<JsonObject[]> {
+async function adminRecords(env: Env, kind: string, origin = 'https://zenithliteaura.site'): Promise<JsonObject[]> {
   const kv = env.ADMIN_KV
   if (!kv) return []
   const names = kind === 'edu' ? await listEduKeys(kv) : await listFeedbackKeys(kv)
@@ -2648,7 +2765,7 @@ async function adminRecords(env: Env, kind: string): Promise<JsonObject[]> {
       if (kind === 'fb') {
         const status = canonicalStatus(asString(record.status, 40) || 'pending')
         const type = asString(record.type, 12)
-        const msgs = normalizeMessagesForOutput(record as unknown as FeedbackRecord, 'https://zenithliteaura.site')
+        const msgs = normalizeMessagesForOutput(record as unknown as FeedbackRecord, origin)
         rows.push({
           ...record,
           status,
@@ -2684,7 +2801,7 @@ async function adminFeedbackList(request: Request, env: Env): Promise<Response> 
   const url = new URL(request.url)
   const kind = url.searchParams.get('kind') || 'fb'
   if (kind !== 'fb' && kind !== 'edu') return errorResponse(400, 'kind 只能是 fb 或 edu')
-  return json({ records: await adminRecords(env, kind) })
+  return json({ records: await adminRecords(env, kind, requestPublicOrigin(request)) })
 }
 
 async function adminFeedbackUpdate(request: Request, env: Env): Promise<Response> {

@@ -572,6 +572,15 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
   let lastUpdated: Record<string, { status: string; type: string; at: number }> = {}
   // 默认全部收起，一次只展开一条反馈详情（手风琴模式）
   let expandedId: string | null = null
+  // 未提交的编辑草稿：只记录用户改动过的字段，重绘列表（筛选/刷新/更新状态）后恢复，避免输入丢失
+  type FbDraft = { reply?: string; summary?: string; version?: string; status?: string }
+  const drafts = new Map<string, FbDraft>()
+  const fileDrafts = new Map<string, File[]>()
+  const markDraft = (id: string, field: keyof FbDraft, value: string): void => {
+    const cur = drafts.get(id) ?? {}
+    cur[field] = value
+    drafts.set(id, cur)
+  }
 
   const paint = (): void => {
     const q = filterQuery.value.trim().toLowerCase()
@@ -597,23 +606,27 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
 
     list.replaceChildren(
       ...filtered.map((record) => {
-        const select = h('select', { class: 'admin-input admin-select' })
+        const draft = drafts.get(record.id)
+        const select = h('select', { class: 'admin-input admin-select admin-fb-status-select' })
         for (const key of STATUS_ORDER) {
           select.append(h('option', { value: key, text: statusText(d, key, record.type, record.status_label) }))
         }
         select.value = record.status
+        if (draft?.status && (STATUS_ORDER as readonly string[]).includes(draft.status)) select.value = draft.status
         const summary = h('textarea', {
           class: 'admin-textarea admin-fb-summary-input',
           rows: '3',
           placeholder: `${d['admin.nexioSummary']}（支持换行）`,
           maxLength: 300,
         }, [record.summary ?? ''])
+        if (draft?.summary !== undefined) summary.value = draft.summary
         const version = h('input', {
-          class: 'admin-input',
+          class: 'admin-input admin-fb-version-input',
           type: 'text',
           value: record.version ?? '',
           placeholder: d['admin.nexioVersion'],
         })
+        if (draft?.version !== undefined) version.value = draft.version
 
         // 对话流与官方回复区
         const formatSize = (n: number): string => {
@@ -650,7 +663,12 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           threadBox.append(h('p', { class: 'admin-hint', text: '暂无对话记录' }))
         }
 
-        const replyInput = h('textarea', { class: 'admin-textarea', rows: '3', placeholder: '输入官方回复正文（可只发附件，留空正文需带附件）…', maxLength: 2000 })
+        const replyInput = h('textarea', { class: 'admin-textarea admin-fb-reply-input', rows: '3', placeholder: '输入官方回复正文（可只发附件，留空正文需带附件）…', maxLength: 2000 })
+        if (draft?.reply !== undefined) replyInput.value = draft.reply
+        replyInput.addEventListener('input', () => markDraft(record.id, 'reply', replyInput.value))
+        summary.addEventListener('input', () => markDraft(record.id, 'summary', summary.value))
+        version.addEventListener('input', () => markDraft(record.id, 'version', version.value))
+        select.addEventListener('change', () => markDraft(record.id, 'status', select.value))
         // 自定义上传区：隐藏原生 input，用卡片式文件列表 + 拖放/点击选择
         const replyFileInput = h('input', { class: 'admin-fb-file-native', type: 'file', multiple: true, accept: '*/*' })
         let chosenFiles: File[] = []
@@ -668,8 +686,10 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           if (!chosenFiles.length) {
             uploadList.replaceChildren()
             uploadList.style.display = 'none'
+            fileDrafts.delete(record.id)
             return
           }
+          fileDrafts.set(record.id, [...chosenFiles])
           uploadList.style.display = 'flex'
           uploadList.replaceChildren(...chosenFiles.map((file, idx) => {
             const badgeText = (file.name.includes('.') ? file.name.split('.').pop()! : 'FILE').slice(0, 4).toUpperCase()
@@ -690,6 +710,12 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           }))
         }
         uploadList.style.display = 'none'
+        // 重绘列表（筛选/刷新/更新状态）后恢复之前已选但未发送的附件
+        const savedFiles = fileDrafts.get(record.id)
+        if (savedFiles && savedFiles.length) {
+          chosenFiles.push(...savedFiles)
+          renderChosenFiles()
+        }
         const addFiles = (list: FileList | File[]): void => {
           const arr = Array.from(list)
           for (const f of arr) {
@@ -770,6 +796,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
               replyFileInput.value = ''
               chosenFiles = []
               renderChosenFiles()
+              drafts.delete(record.id)
               replyStatus.textContent = '已发送官方回复'
               notify('官方回复已发送', false)
               void load()
@@ -923,6 +950,14 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
                 const idx = allRecords.findIndex((x) => x.id === record.id)
                 if (idx >= 0) allRecords[idx] = { ...allRecords[idx], ...fresh }
                 lastUpdated[record.id] = { status: fresh.status, type: fresh.type, at: Date.now() }
+                // 已提交的字段清掉草稿，未发送的回复草稿保留
+                const d0 = drafts.get(record.id)
+                if (d0) {
+                  delete d0.summary
+                  delete d0.version
+                  delete d0.status
+                  if (d0.reply === undefined || d0.reply === '') drafts.delete(record.id)
+                }
                 paint()
                 window.setTimeout(() => { delete lastUpdated[record.id]; paint() }, 6000)
               } else {
