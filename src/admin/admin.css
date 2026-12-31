@@ -534,7 +534,7 @@
 .admin-fb-status-bar__right .admin-field{ margin:0 }
 .admin-fb-status-bar__right .admin-select{ width:150px; min-width:130px; flex:none }
 .admin-fb-status-bar .btn{ flex:none !important; width:auto !important }
-.admin-fb-status-bar > .btn--ghost{ order:0; min-width:64px; padding:0 .75rem !important; font-size:.8rem; height:34px !important; color:var(--text-3); align-self:center }
+.admin-fb-status-bar__right > .btn--ghost{ order:0; min-width:60px; padding:0 .7rem !important; font-size:.8rem; height:36px !important; color:var(--text-3); align-self:center; border-radius:6px }
 .admin-fb-status-bar__right .btn--primary{ min-width:150px; padding:0 1.4rem !important; font-size:.94rem; margin-left:auto }
 .admin-fb-status-bar > .admin-nexio-updated{ position:absolute; pointer-events:none; margin-top:3.2rem }
 @media (max-width:640px){

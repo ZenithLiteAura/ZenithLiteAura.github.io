@@ -813,10 +813,10 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
             h('div', { class: 'admin-fb-reply-box__footer' }, [replyStatus, replyBtn]),
           ]),
           h('div', { class: 'admin-fb-status-bar' }, [
-            remove,
             h('div', { class: 'admin-fb-status-bar__right' }, [
               select,
               update,
+              remove,
             ]),
             updatedBanner,
           ]),
