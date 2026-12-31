@@ -884,6 +884,7 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
         // 点击整张卡片头/折叠态任意位置都可展开（展开态详情区内的输入框/按钮不触发收起）
         article.querySelector('.admin-nexio-top')?.addEventListener('click', (ev) => {
           ev.stopPropagation()
+          if ((ev.target as HTMLElement | null)?.closest('.admin-nexio-item__toggle')) return
           toggleThis()
         })
         article.addEventListener('click', (ev) => {
