@@ -815,10 +815,10 @@ function nexioSection(d: ReturnType<typeof dict>, notify: Notify): HTMLElement {
           h('div', { class: 'admin-fb-status-bar' }, [
             remove,
             h('div', { class: 'admin-fb-status-bar__right' }, [
-              field(d['admin.nexioStatusLabel'], select),
+              select,
               update,
-              updatedBanner,
             ]),
+            updatedBanner,
           ]),
           field(d['admin.nexioSummary'] + '（支持换行）', summary),
           h('div', { class: 'admin-grid' }, [
