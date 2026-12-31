@@ -1545,6 +1545,37 @@ async function deleteFeedback(request: Request, env: Env): Promise<Response> {
   return json({ ok: true })
 }
 
+/**
+ * 公开开发进度条目：只输出可公开字段。
+ * 严禁包含私聊内容（messages/content/status_note/files/pending_user_reply/email/device_id 等）。
+ */
+function feedbackRoadmapPublic(record: FeedbackRecord): JsonObject {
+  const status = canonicalStatus(record.status)
+  return {
+    id: record.id,
+    type: record.type,
+    title: record.title || deriveDisplayTitle(typeof record.content === 'string' ? record.content : ''),
+    summary: typeof record.summary === 'string' ? record.summary : '',
+    status,
+    status_label: statusLabel(status, record.type),
+    version: typeof record.version === 'string' ? record.version : '',
+    created_at: typeof record.created_at === 'string' ? record.created_at : '',
+    updated_at: typeof record.updated_at === 'string' ? record.updated_at : '',
+    // timeline.note 历史上取自后台 status_note（与官方回复同源），公开接口统一清空，避免泄露内部回复
+    timeline: Array.isArray(record.timeline)
+      ? record.timeline.map((entry) => {
+          const e: JsonObject = isObject(entry) ? (entry as JsonObject) : {}
+          return {
+            status: canonicalStatus(asString(e.status, 24)),
+            note: '',
+            version: asString(e.version, 40),
+            at: asString(e.at, 40),
+          }
+        })
+      : [],
+  }
+}
+
 async function roadmapFeedback(request: Request, env: Env): Promise<Response> {
   const kv = env.ADMIN_KV
   if (!kv) return errorResponse(503, '服务未配置')
@@ -1559,8 +1590,7 @@ async function roadmapFeedback(request: Request, env: Env): Promise<Response> {
     return !type || record.type === type
   })
   records.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-  const origin = requestPublicOrigin(request)
-  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackPublic(r, true, origin)), has_more: offset + limit < records.length })
+  return json({ records: records.slice(offset, offset + limit).map((r) => feedbackRoadmapPublic(r)), has_more: offset + limit < records.length })
 }
 
 /* ------------------------------ AI 教务脚本 ------------------------------ */
